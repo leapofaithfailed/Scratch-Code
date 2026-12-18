@@ -570,24 +570,40 @@ def compile_discord(source, asset_base):
 
     handlers = [node for node in root if node["kind"] == "event"]
     if not handlers:
-        raise CompileError("Discord projects need at least one `on message` or `slash` handler")
+        raise CompileError("Discord projects need at least one bot event handler")
     message_handlers = []
     slash_handlers = []
+    reaction_handlers = []
+    member_join_handlers = []
     seen_messages = set()
     seen_slash = set()
+    seen_reactions = set()
+    seen_member_join_channels = set()
     for handler in handlers:
-        if handler["event"] not in ("bot_message", "slash"):
-            raise CompileError(f"line {handler['line']}: use `on message` or `slash` for Discord handlers")
+        if handler["event"] not in ("bot_message", "slash", "reaction", "member_join"):
+            raise CompileError(
+                f"line {handler['line']}: unsupported Discord handler event '{handler['event']}'"
+            )
         trigger = handler["value"]
-        target = message_handlers if handler["event"] == "bot_message" else slash_handlers
-        seen = seen_messages if handler["event"] == "bot_message" else seen_slash
+        targets = {
+            "bot_message": (message_handlers, seen_messages),
+            "slash": (slash_handlers, seen_slash),
+            "reaction": (reaction_handlers, seen_reactions),
+            "member_join": (member_join_handlers, seen_member_join_channels),
+        }
+        target, seen = targets[handler["event"]]
         if trigger in seen:
-            raise CompileError(f"line {handler['line']}: duplicate Discord trigger '{trigger}'")
+            label = "member-join channel" if handler["event"] == "member_join" else "Discord trigger"
+            raise CompileError(f"line {handler['line']}: duplicate {label} '{trigger}'")
         seen.add(trigger)
         if handler["event"] == "slash" and not re.fullmatch(r"[a-z0-9_-]{1,32}", trigger):
             raise CompileError(
                 f"line {handler['line']}: slash command names must be 1-32 lowercase letters, numbers, '-' or '_'"
             )
+        if handler["event"] == "reaction" and not trigger:
+            raise CompileError(f"line {handler['line']}: reaction emoji cannot be empty")
+        if handler["event"] == "member_join" and (not trigger or len(trigger) > 100):
+            raise CompileError(f"line {handler['line']}: welcome channel names must be 1-100 characters")
         if handler["event"] == "slash":
             description = handler.get("description", "")
             if not description or len(description) > 100:
@@ -595,12 +611,21 @@ def compile_discord(source, asset_base):
         actions = []
         sent = False
         member_action_seen = False
+        role_action_seen = False
         side_effects = {
             "bot_create_channel", "bot_delete_channel", "bot_rename_channel", "bot_set_topic",
             "bot_timeout_member", "bot_kick_member", "bot_ban_member",
+            "bot_add_role", "bot_remove_role",
         }
         for statement in handler.get("body", []):
             kind = statement["kind"]
+            if handler["event"] == "member_join" and kind in side_effects | {
+                "bot_delete_reply", "bot_delete_trigger", "bot_pin_reply", "bot_unpin_reply",
+                "bot_react",
+            }:
+                raise CompileError(
+                    f"line {statement['line']}: member-join handlers can send replies or DMs, but cannot manage existing messages or server settings"
+                )
             if sent and kind in side_effects:
                 raise CompileError(
                     f"line {statement['line']}: perform this action before sending a response"
@@ -633,6 +658,33 @@ def compile_discord(source, asset_base):
                 if handler["event"] != "bot_message":
                     raise CompileError(f"line {statement['line']}: `delete_trigger` only works in an `on message` handler")
                 actions.append({"kind": "delete_trigger"})
+            elif kind in ("bot_dm", "bot_react"):
+                text = _literal_text(statement["expr"], statement["line"])
+                if kind == "bot_react" and handler["event"] not in ("bot_message", "reaction"):
+                    raise CompileError(
+                        f"line {statement['line']}: `react` only works in an `on message` or `on reaction` handler"
+                    )
+                if kind == "bot_react" and not text:
+                    raise CompileError(f"line {statement['line']}: reaction emoji cannot be empty")
+                actions.append({
+                    "kind": "dm" if kind == "bot_dm" else "react",
+                    "text" if kind == "bot_dm" else "emoji": text,
+                })
+            elif kind in ("bot_add_role", "bot_remove_role"):
+                if handler["event"] != "slash":
+                    raise CompileError(f"line {statement['line']}: role actions require a slash command")
+                if member_action_seen:
+                    raise CompileError(
+                        f"line {statement['line']}: use role actions separately from member moderation"
+                    )
+                role_name = _literal_text(statement["expr"], statement["line"])
+                if not role_name or len(role_name) > 100:
+                    raise CompileError(f"line {statement['line']}: role names must be 1-100 characters")
+                role_action_seen = True
+                actions.append({
+                    "kind": "add_role" if kind == "bot_add_role" else "remove_role",
+                    "name": role_name,
+                })
             elif kind in ("bot_create_channel", "bot_delete_channel", "bot_rename_channel"):
                 channel_name = _literal_text(statement["expr"], statement["line"])
                 if not channel_name or len(channel_name) > 100:
@@ -651,6 +703,10 @@ def compile_discord(source, asset_base):
             elif kind in ("bot_timeout_member", "bot_kick_member", "bot_ban_member"):
                 if handler["event"] != "slash":
                     raise CompileError(f"line {statement['line']}: member moderation actions require a slash command")
+                if role_action_seen:
+                    raise CompileError(
+                        f"line {statement['line']}: use member moderation separately from role actions"
+                    )
                 if member_action_seen:
                     raise CompileError(f"line {statement['line']}: use only one member moderation action per slash command")
                 member_action_seen = True
@@ -664,9 +720,16 @@ def compile_discord(source, asset_base):
                 else:
                     actions.append({"kind": "ban_member"})
             else:
-                raise CompileError(
-                    f"line {statement['line']}: unsupported Discord handler statement '{kind}'"
-                )
+                if kind not in {
+                    "bot_reply", "bot_sprite", "embed", "bot_edit", "bot_delete_reply",
+                    "bot_delete_trigger", "bot_pin_reply", "bot_unpin_reply",
+                    "bot_create_channel", "bot_delete_channel", "bot_rename_channel",
+                    "bot_set_topic", "bot_timeout_member", "bot_kick_member", "bot_ban_member",
+                    "bot_add_role", "bot_remove_role", "bot_dm", "bot_react",
+                }:
+                    raise CompileError(
+                        f"line {statement['line']}: unsupported Discord handler statement '{kind}'"
+                    )
         if not actions:
             raise CompileError(f"line {handler['line']}: add a Discord response or action")
         if handler["event"] == "slash" and not sent:
@@ -677,6 +740,7 @@ def compile_discord(source, asset_base):
     for handler, actions in message_handlers:
         message_code.append(f"  [{_json(handler['value'])},async message=>{{\n")
         message_code.append("    const context=message;\n")
+        message_code.append("    const user=message.author;\n")
         message_code.append("    let sentMessage=null;\n")
         message_code.append(
             "    const sendMessage=async payload=>{"
@@ -689,6 +753,47 @@ def compile_discord(source, asset_base):
         message_code.extend(_discord_action_lines(actions, sprite_assets))
         message_code.append("  }],\n")
 
+    reaction_code = []
+    for handler, actions in reaction_handlers:
+        reaction_code.append(f"  [{_json(handler['value'])},async (message,user)=>{{\n")
+        reaction_code.append(
+            "    const context={guild:message.guild,channel:message.channel,client:message.client,"
+            "channelId:message.channelId,user,author:user};\n"
+        )
+        reaction_code.append("    let sentMessage=null;\n")
+        reaction_code.append(
+            "    const sendMessage=async payload=>{"
+            "await requireBotChannelPermission(context,PermissionFlagsBits.SendMessages,'Send Messages');"
+            "if(payload.files)await requireBotChannelPermission(context,PermissionFlagsBits.AttachFiles,'Attach Files');"
+            "if(payload.embeds)await requireBotChannelPermission(context,PermissionFlagsBits.EmbedLinks,'Embed Links');"
+            "sentMessage=await message.reply(payload);lastBotReplies.set(context.channelId,sentMessage);};\n"
+        )
+        reaction_code.append("    const editMessage=async payload=>{if(!sentMessage)throw new Error('No bot message to edit');sentMessage=await sentMessage.edit(payload);};\n")
+        reaction_code.extend(_discord_action_lines(actions, sprite_assets))
+        reaction_code.append("  }],\n")
+
+    member_join_code = []
+    for handler, actions in member_join_handlers:
+        channel_name = handler["value"]
+        member_join_code.append(f"  [{_json(channel_name)},async member=>{{\n")
+        member_join_code.append("    const user=member.user;\n")
+        member_join_code.append(
+            "    const context={guild:member.guild,channel:await findUniqueTextChannel(member.guild,"
+            f"{_json(channel_name)}),client,user,author:user,member}};\n"
+        )
+        member_join_code.append("    let sentMessage=null;\n")
+        member_join_code.append(
+            "    const sendMessage=async payload=>{"
+            "await requireBotChannelPermission(context,PermissionFlagsBits.SendMessages,'Send Messages');"
+            "if(payload.files)await requireBotChannelPermission(context,PermissionFlagsBits.AttachFiles,'Attach Files');"
+            "if(payload.embeds)await requireBotChannelPermission(context,PermissionFlagsBits.EmbedLinks,'Embed Links');"
+            "sentMessage=await context.channel.send(payload);"
+            "lastBotReplies.set(context.channelId,sentMessage);};\n"
+        )
+        member_join_code.append("    const editMessage=async payload=>{if(!sentMessage)throw new Error('No bot message to edit');sentMessage=await sentMessage.edit(payload);};\n")
+        member_join_code.extend(_discord_action_lines(actions, sprite_assets))
+        member_join_code.append("  }],\n")
+
     slash_data = []
     slash_code = []
     for handler, actions in slash_handlers:
@@ -698,16 +803,20 @@ def compile_discord(source, asset_base):
             (action["kind"] for action in actions if action["kind"] in ("timeout_member", "kick_member", "ban_member")),
             None,
         )
+        has_role_action = any(action["kind"] in ("add_role", "remove_role") for action in actions)
         member_option = ""
-        if member_action:
+        if member_action or has_role_action:
             descriptions = {
                 "timeout_member": "Member to timeout",
                 "kick_member": "Member to kick",
                 "ban_member": "Member to ban",
             }
+            option_description = (
+                descriptions[member_action] if member_action else "Member whose roles to update"
+            )
             member_option = (
                 ".addUserOption(option=>option.setName(\"member\")"
-                f".setDescription({_json(descriptions[member_action])}).setRequired(true))"
+                f".setDescription({_json(option_description)}).setRequired(true))"
             )
         slash_data.append(
             f"  new SlashCommandBuilder().setName({_json(command)}).setDescription({_json(description)})"
@@ -715,6 +824,7 @@ def compile_discord(source, asset_base):
         )
         slash_code.append(f"  [{_json(command)},async interaction=>{{\n")
         slash_code.append("    const context=interaction;\n")
+        slash_code.append("    const user=interaction.user;\n")
         slash_code.append("    let sentMessage=null;\n")
         slash_code.append(
             "    const sendMessage=async payload=>{"
@@ -734,6 +844,14 @@ def compile_discord(source, asset_base):
     intents = ["GatewayIntentBits.Guilds"]
     if wants_messages:
         intents.extend(["GatewayIntentBits.GuildMessages", "GatewayIntentBits.MessageContent"])
+    if reaction_handlers:
+        intents.append("GatewayIntentBits.GuildMessageReactions")
+    if member_join_handlers:
+        intents.append("GatewayIntentBits.GuildMembers")
+    partials = (
+        "[Partials.Message,Partials.Channel,Partials.Reaction]"
+        if reaction_handlers else "[]"
+    )
     message_listener = ""
     if wants_messages:
         message_listener = '''client.on(Events.MessageCreate, async message => {
@@ -769,6 +887,30 @@ def compile_discord(source, asset_base):
   }
 });
 '''
+    reaction_listener = ""
+    if reaction_handlers:
+        reaction_listener = '''client.on(Events.MessageReactionAdd, async (reaction,user) => {
+  try {
+    if (user.bot) return;
+    if (reaction.partial) reaction=await reaction.fetch();
+    let message=reaction.message;
+    if (message.partial) message=await message.fetch();
+    const handler=reactionHandlers.get(reaction.emoji.toString());
+    if (handler) await handler(message,user);
+  } catch (error) {
+    console.error("Reaction handler failed:",error);
+  }
+});
+'''
+    member_join_listener = ""
+    if member_join_handlers:
+        member_join_listener = '''client.on(Events.GuildMemberAdd, async member => {
+  for (const handler of memberJoinHandlers.values()) {
+    try { await handler(member); }
+    catch (error) { console.error("Member-join handler failed:",error); }
+  }
+});
+'''
     registration = ""
     if slash_handlers:
         registration = '''  const rest = new REST({version:"10"}).setToken(token);
@@ -794,7 +936,7 @@ def compile_discord(source, asset_base):
 const fs = require("node:fs");
 const path = require("node:path");
 const {{
-  AttachmentBuilder, ChannelType, Client, EmbedBuilder, Events, GatewayIntentBits,
+  AttachmentBuilder, ChannelType, Client, EmbedBuilder, Events, GatewayIntentBits, Partials,
   PermissionFlagsBits, REST, Routes, SlashCommandBuilder
 }} = require("discord.js");
 
@@ -867,12 +1009,39 @@ async function requireBotChannelPermission(context, permission, label) {{
     throw new ScratchCodePermissionError("The bot needs "+label+" permission in this channel.");
   }}
 }}
+function renderText(text,context,user) {{
+  const member=context.options?.getMember?.("member")||context.member
+    ||context.guild?.members.cache.get(user.id);
+  const values={{
+    user:context.guild?.members.cache.get(user.id)?.displayName||user.globalName||user.username,
+    user_mention:"<@"+user.id+">",
+    user_id:user.id,
+    member:member?.displayName||user.globalName||user.username,
+    member_mention:member?.user?.id?"<@"+member.user.id+">":"<@"+user.id+">",
+    member_id:member?.user?.id||user.id,
+    server:context.guild?.name||"",
+    member_count:context.guild?.memberCount??"",
+    channel:context.channel?.name||""
+  }};
+  return text.replace(/\\{{(user|user_mention|user_id|member|member_mention|member_id|server|member_count|channel)\\}}/g,
+    (_,key)=>String(values[key]??""));
+}}
+async function findUniqueTextChannel(guild,name) {{
+  const channels=await guild.channels.fetch();
+  const matches=[...channels.values()].filter(channel=>channel?.type===ChannelType.GuildText&&channel.name===name);
+  if(matches.length!==1) throw new Error("Expected exactly one text channel named "+name);
+  return matches[0];
+}}
 
-const client = new Client({{intents:[{",".join(intents)}]}});
+const client = new Client({{intents:[{",".join(intents)}],partials:{partials}}});
 const messageHandlers = new Map([
 {"".join(message_code)}]);
 const slashHandlers = new Map([
 {"".join(slash_code)}]);
+const reactionHandlers = new Map([
+{"".join(reaction_code)}]);
+const memberJoinHandlers = new Map([
+{"".join(member_join_code)}]);
 const slashCommands = [
 {"".join(slash_data)}];
 const lastBotReplies = new Map();
@@ -889,7 +1058,7 @@ client.once(Events.ClientReady, async ready => {{
   console.log({_json(bots[0]["name"])} + " is online as " + ready.user.tag);
 {registration} }});
 
-{message_listener}{slash_listener}
+{message_listener}{slash_listener}{reaction_listener}{member_join_listener}
 client.login(token).catch(error => {{
   console.error("Could not connect to Discord:", error);
   process.exitCode = 1;
@@ -901,7 +1070,18 @@ def _discord_action_lines(actions, sprite_assets):
     lines = []
     for action in actions:
         if action["kind"] == "reply":
-            lines.append(f"    await sendMessage({_json(action['text'])});\n")
+            lines.append(
+                f"    await sendMessage(renderText({_json(action['text'])},context,user));\n"
+            )
+        elif action["kind"] == "dm":
+            lines.append(
+                f"    await user.send(renderText({_json(action['text'])},context,user));\n"
+            )
+        elif action["kind"] == "react":
+            lines.append(
+                "    await requireGuildPermission(context,PermissionFlagsBits.AddReactions,'Add Reactions');\n"
+            )
+            lines.append(f"    await message.react({_json(action['emoji'])});\n")
         elif action["kind"] == "sprite":
             lines.append(
                 f"    await sendMessage({{files:[makeSpriteAttachment({_json(action['name'])})]}});\n"
@@ -976,6 +1156,23 @@ def _discord_action_lines(actions, sprite_assets):
                 lines.append("    await selectedMember.kick('ScratchCode moderation command');\n")
             else:
                 lines.append("    await selectedMember.ban({reason:'ScratchCode moderation command'});\n")
+        elif action["kind"] in ("add_role", "remove_role"):
+            lines.append(
+                "    {\n      await requireGuildPermission(context,PermissionFlagsBits.ManageRoles,'Manage Roles');\n"
+            )
+            lines.append('      const selectedMember=interaction.options.getMember("member");\n')
+            lines.append("      if(!selectedMember)throw new Error('The selected member is not in this server');\n")
+            lines.append("      const roles=await context.guild.roles.fetch();\n")
+            lines.append(
+                f"      const matches=[...roles.values()].filter(role=>role.id!==context.guild.id&&role.name==={_json(action['name'])});\n"
+            )
+            lines.append(
+                f"      if(matches.length!==1)throw new Error({_json('Expected exactly one assignable role named ' + action['name'])});\n"
+            )
+            operation = "add" if action["kind"] == "add_role" else "remove"
+            lines.append(
+                f"      await selectedMember.roles.{operation}(matches[0],'ScratchCode role command');\n    }}\n"
+            )
         elif action["kind"] == "embed":
             spec = action["spec"]
             lines.append("    {\n      const embed=new EmbedBuilder();\n")

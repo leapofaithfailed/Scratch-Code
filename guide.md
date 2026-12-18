@@ -127,8 +127,9 @@ To build a browser page or browser JavaScript instead, add the target:
 ~/Scratch-Code/compile.sh game.sc --target js -o build/game.js
 ```
 
-For a Discord bot, write a separate `bot.sc` using the `bot`, `on message`,
-and/or `slash` declarations, then compile it with:
+For a Discord bot, write a separate `bot.sc` using the `bot` declaration and
+the message, slash, reaction, or member-join handlers you need, then compile it
+with:
 
 ```sh
 npm install discord.js@14
@@ -704,7 +705,7 @@ must be added separately in Scratch.
 
 The Discord target uses the same simple `.sc` line and brace syntax, but a bot
 file describes Discord handlers rather than Scratch sprite scripts. It needs
-exactly one `bot` declaration and at least one message or slash handler. A
+exactly one `bot` declaration and at least one supported event handler. A
 `sprite` declaration is only an image attachment; it does not create a
 Scratch sprite:
 
@@ -756,10 +757,15 @@ Handler syntax at a glance:
 | `rename_channel "news"` | Renames the current text channel |
 | `set_topic "Project updates"` | Sets the current text channel's topic |
 | `timeout_member 600`, `kick_member`, `ban_member` | Moderates a selected member in a slash command |
+| `react "👋"` | Adds a reaction to the message that triggered the handler |
+| `on reaction "🔥" { ... }` | Runs when someone adds that reaction |
+| `dm "Hello!"` | Sends a direct message to the person who triggered the handler |
+| `add_role "Verified"`, `remove_role "Muted"` | Changes a selected member's role in a slash command |
+| `on member_join "welcome" { ... }` | Sends a welcome response to the named text channel |
 
-Handlers still use fixed source-defined text; they do not support general
-variables, conditions, arbitrary command arguments, or other Discord events.
-The moderation actions are the exception to the no-arguments rule: they add a
+Handlers use fixed source-defined text with the built-in placeholders below;
+they do not support general variables, conditions, arbitrary command
+arguments, or arbitrary Discord events. Moderation and role actions add a
 required `member` selector to the slash command automatically.
 
 Inside handlers, `reply "text"` sends a text response. `reply_sprite "Name"`
@@ -862,6 +868,97 @@ the corresponding action. Discord also enforces its role hierarchy: the bot
 cannot timeout, kick, or ban a member whose highest role is equal to or above
 the bot's.
 
+### Reactions and direct messages
+
+Use `react` in an `on message` or `on reaction` handler to add a reaction to the
+message that triggered it. It requires both the person who triggered the
+handler and the bot to have **Add Reactions** in that channel.
+
+An `on reaction` handler matches the exact Unicode or custom emoji string:
+
+```text
+on reaction "🔥" {
+  reply "Thanks for reacting, {user_mention}!"
+}
+
+on message "!hello" {
+  react "👋"
+  reply "Hello, {user}!"
+  dm "I sent you a private greeting."
+}
+```
+
+`dm` sends a private text message to the person who triggered the handler (or
+to the joining member in an `on member_join` handler). It does not message an
+arbitrary user. Discord may prevent a DM when the recipient's privacy settings
+do not allow it; the bot logs that delivery error.
+
+Reaction handlers ignore reactions from bots. The compiler enables the
+reaction gateway intent and required partial message data when `on reaction`
+is used.
+
+### Welcome messages and roles
+
+`on member_join` takes the exact name of one text channel. When someone joins,
+the bot looks up that channel and sends the handler's `reply`, embed, or sprite
+response there:
+
+```text
+on member_join "welcome" {
+  reply "Welcome {member_mention} to {server}! You are member {member_count}."
+  dm "Welcome to {server}, {member}!"
+}
+```
+
+Each configured welcome channel name must identify exactly one text channel.
+Welcome handlers can send replies and DMs, but cannot manage existing messages
+or change server settings. The bot needs **View Channels** and **Send Messages**
+in the welcome channel. Member-join events require the **Server Members Intent**
+to be enabled for the application in Discord's Developer Portal; the compiler
+adds the corresponding gateway intent automatically.
+
+Role actions work only in slash commands. They add the required `member`
+selector automatically, and can be used more than once in a command:
+
+```text
+slash "verify" description "Assign the Verified role" {
+  add_role "Verified"
+  reply "Added Verified to {member}."
+}
+
+slash "remove-muted" description "Remove the Muted role" {
+  remove_role "Muted"
+  reply "Removed Muted from {member}."
+}
+```
+
+The role name must match exactly one role in the server; `@everyone` is not
+assignable. Both the person invoking the command and the bot need **Manage
+Roles**. Discord's role hierarchy still applies, so the bot cannot change roles
+at or above its highest role. Role changes cannot be combined with a moderation
+action in the same slash command.
+
+### Built-in text placeholders
+
+Use these placeholders inside `reply` and `dm` text:
+
+| Placeholder | Value |
+| --- | --- |
+| `{user}` | Display name of the person who triggered the handler |
+| `{user_mention}` | Mention of that person |
+| `{user_id}` | Their Discord user ID |
+| `{member}` | Selected slash-command member, or the event member when there is no selection |
+| `{member_mention}` | Mention of that member |
+| `{member_id}` | That member's Discord user ID |
+| `{server}` | Server name |
+| `{member_count}` | Current server member count |
+| `{channel}` | Channel name receiving the response |
+
+For example, `{user}` is the staff member invoking a role slash command, while
+`{member}` is the person selected in its `member` option. On message, reaction,
+and member-join handlers, `{user}` and `{member}` refer to the person who
+triggered the event.
+
 Create an embed with an `embed` block:
 
 ```text
@@ -910,16 +1007,18 @@ actions in your source:
 
 - **View Channels** and **Send Messages** for normal bot replies.
 - **Attach Files** for `reply_sprite`, and **Embed Links** for embeds.
+- **Read Message History** for reaction handlers, **Add Reactions** for `react`,
+  and **Manage Roles** for role changes.
 - **Manage Messages** for message deletion, **Pin Messages** for pinning, and
   **Manage Channels** for channel creation/deletion/changes.
 - **Moderate Members**, **Kick Members**, and/or **Ban Members** only if the
   corresponding member action is used.
 
-The person invoking a management or moderation action must also have the
-matching permission. Missing permissions are checked at runtime and reported;
-Discord's role hierarchy and API restrictions still apply. If you use
-`on message`, enable **Message Content Intent** in the Developer Portal and
-allow that intent for the bot.
+The person invoking a permission-checked action must also have the matching
+permission. Missing permissions are checked at runtime and reported; Discord's
+role hierarchy and API restrictions still apply. If you use `on message`,
+enable **Message Content Intent** in the Developer Portal. If you use
+`on member_join`, enable **Server Members Intent** there as well.
 
 Copy the example configuration and replace its placeholder values:
 
@@ -952,10 +1051,11 @@ Never put a real token in an `.sc` file or commit `env.token` to source control.
 The compiler does not copy or embed this file or its values; the generated bot
 loads it at runtime. The repository ignores `env.token` by default.
 
-The Discord target handles exact text matches, slash commands, fixed replies,
-embeds, PNG attachments, message/channel management, and the listed member
-moderation actions. General command arguments, variables, conditions, and
-other Discord events are not supported.
+The Discord target handles exact text matches, slash commands, reactions,
+member-join welcome handlers, direct messages, built-in text placeholders,
+embeds, PNG attachments, message/channel management, role changes, and the
+listed member moderation actions. General command arguments, arbitrary
+variables, conditions, and other Discord events are not supported.
 
 Slash commands are source-defined. On startup, the bot replaces the
 application's global or configured guild slash-command set with the declarations

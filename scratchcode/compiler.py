@@ -121,6 +121,15 @@ def _parse_header(text, line, opens):
     if opens and (node := match(r'on\s+message\s+(?P<value>.+)', "event")):
         node.update(event="bot_message", value=_literal_text(node["value"], line))
         return node
+    if opens and (node := match(r'on\s+reaction\s+(?P<value>.+)', "event")):
+        node.update(event="reaction", value=_literal_text(node["value"], line))
+        return node
+    if opens and (node := match(
+        r'on\s+member_join\s+(?P<value>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')',
+        "event",
+    )):
+        node.update(event="member_join", value=_literal_text(node["value"], line))
+        return node
     if opens and (node := match(
         r'slash\s+(?P<value>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')'
         r'(?:\s+description\s+(?P<description>.+))?',
@@ -197,6 +206,10 @@ def _parse_header(text, line, opens):
         (r"rename_channel\s+(?P<expr>.+)", "bot_rename_channel"),
         (r"set_topic\s+(?P<expr>.+)", "bot_set_topic"),
         (r"timeout_member\s+(?P<seconds>\d+)", "bot_timeout_member"),
+        (r"add_role\s+(?P<expr>.+)", "bot_add_role"),
+        (r"remove_role\s+(?P<expr>.+)", "bot_remove_role"),
+        (r"dm\s+(?P<expr>.+)", "bot_dm"),
+        (r"react\s+(?P<expr>.+)", "bot_react"),
         (r"add\s+(?P<expr>.+)\s+to\s+(?P<name>[A-Za-z_]\w*)", "list_add"),
         (r"clear\s+(?P<name>[A-Za-z_]\w*)", "list_delete_all"),
         (r"go_to\s+(?P<x>.+?)\s*,\s*(?P<y>.+)", "go_to"),

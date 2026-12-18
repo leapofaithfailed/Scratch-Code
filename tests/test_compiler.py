@@ -290,6 +290,70 @@ class CompilerTests(unittest.TestCase):
         self.assertIn("selectedMember.kick(", generated)
         self.assertIn("selectedMember.ban(", generated)
 
+    def test_discord_reactions_dms_roles_welcome_events_and_placeholders(self):
+        source = (
+            'bot "Extended Bot"\n'
+            'on message "!hello" {\n'
+            '  react "👋"\n'
+            '  reply "Hello, {user}!"\n'
+            '  dm "Thanks, {user}."\n'
+            '}\n'
+            'on reaction "🔥" {\n'
+            '  reply "Thanks, {user_mention}!"\n'
+            '}\n'
+            'on member_join "welcome" {\n'
+            '  reply "Welcome {member_mention} to {server}; member {member_count}."\n'
+            '  dm "Welcome, {member}!"\n'
+            '}\n'
+            'slash "verify" description "Assign a member role" {\n'
+            '  add_role "Verified"\n'
+            '  add_role "Member"\n'
+            '  reply "Assigned Verified to {member}."\n'
+            '}\n'
+            'slash "unverify" description "Remove a member role" {\n'
+            '  remove_role "Verified"\n'
+            '  reply "Removed Verified from {member}."\n'
+            '}\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "extended_bot.sc"
+            output_path = Path(directory) / "extended_bot.js"
+            source_path.write_text(source, encoding="utf-8")
+            compile_file(source_path, output_path, target="discord")
+            generated = output_path.read_text(encoding="utf-8")
+
+        for expected in (
+            "Events.MessageReactionAdd",
+            "Events.GuildMemberAdd",
+            "GatewayIntentBits.GuildMessageReactions",
+            "GatewayIntentBits.GuildMembers",
+            "Partials.Reaction",
+            "PermissionFlagsBits.AddReactions",
+            "PermissionFlagsBits.ManageRoles",
+            "selectedMember.roles.add(",
+            "selectedMember.roles.remove(",
+            'user.send(renderText("Welcome, {member}!"',
+            "Expected exactly one assignable role named Verified",
+            "{member_mention}",
+            "{member_count}",
+        ):
+            self.assertIn(expected, generated)
+
+    def test_discord_new_actions_are_limited_to_supported_handlers(self):
+        invalid_sources = (
+            'bot "Test"\non message "!role" {\n  add_role "Member"\n}\n',
+            'bot "Test"\nslash "react" description "React to a message" {\n  react "👋"\n  reply "Done."\n}\n',
+            'bot "Test"\non member_join "welcome" {\n  delete_trigger\n}\n',
+            'bot "Test"\nslash "mix" description "Change a role and moderate" {\n  add_role "Member"\n  kick_member\n  reply "Done."\n}\n',
+            'bot "Test"\non member_join "welcome" {\n  reply "Welcome!"\n}\non member_join "welcome" {\n  reply "Again!"\n}\n',
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "invalid.sc"
+            for source in invalid_sources:
+                source_path.write_text(source, encoding="utf-8")
+                with self.assertRaises(CompileError):
+                    compile_file(source_path, Path(directory) / "invalid.js", target="discord")
+
     def test_discord_member_moderation_requires_slash_and_valid_timeout(self):
         invalid_sources = (
             'bot "Test"\non message "!kick" {\n  kick_member\n}\n',
