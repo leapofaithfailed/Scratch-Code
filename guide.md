@@ -991,7 +991,7 @@ Handler syntax at a glance:
 | `on reaction "🔥" { ... }` | Runs when someone adds that reaction |
 | `dm "Hello!"` | Sends a direct message to the person who triggered the handler |
 | `dm_member "Hello!"` | DMs the member selected in a slash command |
-| `add_role "Verified"`, `remove_role "Muted"` | Changes a selected member's role in a slash command |
+| `add_role "Verified"`, `remove_role "Muted"` | Changes the triggering user's role in message, prefix, or reaction handlers; slash commands target the selected member |
 | `on member_join "welcome" { ... }` | Sends a welcome response to the named text channel |
 
 Handlers use fixed source-defined text with built-in placeholders; they do not
@@ -1209,10 +1209,24 @@ in the welcome channel. Member-join events require the **Server Members Intent**
 to be enabled for the application in Discord's Developer Portal; the compiler
 adds the corresponding gateway intent automatically.
 
-Role actions work only in slash commands. They add the required `member`
-selector automatically, and can be used more than once in a command:
+Use role actions in exact-message handlers, prefix commands, and reaction
+handlers to add or remove a role from the person who triggered the event. In a
+slash command, they target the selected `member` and add that required selector
+automatically. You can apply multiple role actions in one handler:
 
 ```text
+prefix "!"
+
+command "verify" {
+  add_role "Verified"
+  reply "Added Verified to {user}."
+}
+
+on reaction "✅" {
+  add_role "Verified"
+  reply "Thanks for verifying, {user}!"
+}
+
 slash "verify" description "Assign the Verified role" {
   add_role "Verified"
   reply "Added Verified to {member}."
@@ -1225,10 +1239,12 @@ slash "remove-muted" description "Remove the Muted role" {
 ```
 
 The role name must match exactly one role in the server; `@everyone` is not
-assignable. Both the person invoking the command and the bot need **Manage
-Roles**. Discord's role hierarchy still applies, so the bot cannot change roles
-at or above its highest role. Role changes cannot be combined with a moderation
-action in the same slash command.
+assignable. For message, prefix, and reaction handlers, the triggering user
+and the bot both need **Manage Roles**; this keeps role grants restricted to
+authorized moderators. Slash-command role changes also require **Manage Roles**
+from both the invoker and the bot. Discord's role hierarchy still applies, so
+the bot cannot change roles at or above its highest role. Role changes cannot
+be combined with a moderation action in the same slash command.
 
 ### Built-in text placeholders
 

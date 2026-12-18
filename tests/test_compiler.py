@@ -295,16 +295,26 @@ class CompilerTests(unittest.TestCase):
             'bot "Prefix Bot"\n'
             'prefix "!"\n'
             'command "hello" aliases "hi" {\n'
+            '  add_role "Verified"\n'
             '  reply "Hi {user}, {arg1}; all={args}; raw={raw_args}; count={arg_count}."\n'
             '  reply_no_mention "{user_mention}"\n'
             '  dm "Private {arg2}."\n'
             '  react "👋"\n'
             '}\n'
+            'on message "!join" {\n'
+            '  add_role "Verified"\n'
+            '  reply "Welcome!"\n'
+            '}\n'
+            'on reaction "🔥" {\n'
+            '  add_role "Verified"\n'
+            '  remove_role "Muted"\n'
+            '  reply "Role updated."\n'
+            '}\n'
         )
         discord_stub = r'''
-const Events={ClientReady:"ready",MessageCreate:"messageCreate"};
+const Events={ClientReady:"ready",MessageCreate:"messageCreate",MessageReactionAdd:"messageReactionAdd"};
 const GatewayIntentBits={Guilds:1,GuildMessages:2,MessageContent:4};
-const PermissionFlagsBits={SendMessages:1,AttachFiles:2,EmbedLinks:4,AddReactions:8};
+const PermissionFlagsBits={SendMessages:1,AttachFiles:2,EmbedLinks:4,AddReactions:8,ManageRoles:16};
 class Client {
   constructor(){this.handlers={};this.user={id:"bot",tag:"TestBot"};}
   on(name,callback){(this.handlers[name]??=[]).push(callback);}
@@ -313,24 +323,35 @@ class Client {
     if(token!=="fake-token")throw new Error("Missing token");
     const permissions={has:()=>true};
     const botMember={permissions};
+    const member={roles:{
+      add:async role=>console.log("ROLE_ADD:"+role.name),
+      remove:async role=>console.log("ROLE_REMOVE:"+role.name)}};
     const author={id:"user",username:"Tester",globalName:"Tester",bot:false,
       send:async text=>console.log("DM:"+text)};
     const channel={id:"channel",name:"general",permissionsFor:()=>permissions,
       send:async()=>({}),};
     const guild={id:"guild",name:"Test Server",memberCount:1,
-      members:{cache:new Map([["user",{displayName:"Tester"}]]),fetch:async()=>botMember}};
+      members:{cache:new Map([["user",{displayName:"Tester"}]]),
+        fetch:async id=>id==="bot"?botMember:member},
+      roles:{fetch:async()=>new Map([
+        ["verified",{id:"verified",name:"Verified"}],
+        ["muted",{id:"muted",name:"Muted"}]])}};
     const message={content:'!hi "Ada Lovelace" second',author,channel,guild,
       channelId:"channel",client:this,      reply:async value=>console.log("REPLY:"+(
         typeof value==="string"?value:JSON.stringify(value))),
       react:async emoji=>console.log("REACTION:"+emoji)};
+    const reaction={partial:false,message,emoji:{toString:()=>"🔥"}};
     setImmediate(async()=>{
       for(const callback of this.handlers[Events.MessageCreate]||[])await callback(message);
+      message.content="!join";
+      for(const callback of this.handlers[Events.MessageCreate]||[])await callback(message);
+      for(const callback of this.handlers[Events.MessageReactionAdd]||[])await callback(reaction,author);
     });
     return Promise.resolve();
   }
 }
 module.exports={AttachmentBuilder:class{},ChannelType:{GuildText:0},Client,
-  EmbedBuilder:class{},Events,GatewayIntentBits,PermissionFlagsBits,
+  EmbedBuilder:class{},Events,GatewayIntentBits,Partials:{Message:1,Channel:2,Reaction:3},PermissionFlagsBits,
   REST:class{},Routes:{},SlashCommandBuilder:class{}};
 '''
         with tempfile.TemporaryDirectory() as directory:
@@ -364,6 +385,8 @@ module.exports={AttachmentBuilder:class{},ChannelType:{GuildText:0},Client,
         )
         self.assertIn("DM:Private second.", result.stdout)
         self.assertIn("REACTION:👋", result.stdout)
+        self.assertIn("ROLE_ADD:Verified", result.stdout)
+        self.assertIn("ROLE_REMOVE:Muted", result.stdout)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for token-only slash test")
     def test_discord_slash_registration_needs_only_the_bot_token(self):
@@ -490,6 +513,7 @@ module.exports={AttachmentBuilder:class{},ChannelType:{GuildText:0},Client,
             '  dm "Thanks, {user}."\n'
             '}\n'
             'on reaction "🔥" {\n'
+            '  add_role "Verified"\n'
             '  reply "Thanks, {user_mention}!"\n'
             '}\n'
             'on member_join "welcome" {\n'
@@ -523,6 +547,8 @@ module.exports={AttachmentBuilder:class{},ChannelType:{GuildText:0},Client,
             "PermissionFlagsBits.ManageRoles",
             "selectedMember.roles.add(",
             "selectedMember.roles.remove(",
+            "context.guild.members.fetch(user.id)",
+            "ScratchCode event role action",
             'user.send(renderText("Welcome, {member}!"',
             "Expected exactly one assignable role named Verified",
             "{member_mention}",
@@ -532,7 +558,7 @@ module.exports={AttachmentBuilder:class{},ChannelType:{GuildText:0},Client,
 
     def test_discord_new_actions_are_limited_to_supported_handlers(self):
         invalid_sources = (
-            'bot "Test"\non message "!role" {\n  add_role "Member"\n}\n',
+            'bot "Test"\non member_join "welcome" {\n  add_role "Member"\n}\n',
             'bot "Test"\nslash "react" description "React to a message" {\n  react "👋"\n  reply "Done."\n}\n',
             'bot "Test"\non member_join "welcome" {\n  delete_trigger\n}\n',
             'bot "Test"\nslash "mix" description "Change a role and moderate" {\n  add_role "Member"\n  kick_member\n  reply "Done."\n}\n',

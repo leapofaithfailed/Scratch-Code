@@ -725,8 +725,12 @@ def compile_discord(source, asset_base):
                 })
                 member_dm_seen = True
             elif kind in ("bot_add_role", "bot_remove_role"):
-                if handler["event"] != "slash":
-                    raise CompileError(f"line {statement['line']}: role actions require a slash command")
+                if handler["event"] not in (
+                    "bot_message", "bot_prefix_command", "reaction", "slash"
+                ):
+                    raise CompileError(
+                        f"line {statement['line']}: role actions require a message, prefix command, reaction, or slash command"
+                    )
                 if member_action_seen:
                     raise CompileError(
                         f"line {statement['line']}: use role actions separately from member moderation"
@@ -738,6 +742,7 @@ def compile_discord(source, asset_base):
                 actions.append({
                     "kind": "add_role" if kind == "bot_add_role" else "remove_role",
                     "name": role_name,
+                    "target": "selected_member" if handler["event"] == "slash" else "triggering_user",
                 })
             elif kind in ("bot_create_channel", "bot_delete_channel", "bot_rename_channel"):
                 channel_name = _literal_text(statement["expr"], statement["line"])
@@ -1321,8 +1326,11 @@ def _discord_action_lines(actions, sprite_assets):
             lines.append(
                 "    {\n      await requireGuildPermission(context,PermissionFlagsBits.ManageRoles,'Manage Roles');\n"
             )
-            lines.append('      const selectedMember=interaction.options.getMember("member");\n')
-            lines.append("      if(!selectedMember)throw new Error('The selected member is not in this server');\n")
+            if action["target"] == "selected_member":
+                lines.append('      const selectedMember=interaction.options.getMember("member");\n')
+                lines.append("      if(!selectedMember)throw new Error('The selected member is not in this server');\n")
+            else:
+                lines.append("      const selectedMember=await context.guild.members.fetch(user.id);\n")
             lines.append("      const roles=await context.guild.roles.fetch();\n")
             lines.append(
                 f"      const matches=[...roles.values()].filter(role=>role.id!==context.guild.id&&role.name==={_json(action['name'])});\n"
@@ -1331,8 +1339,13 @@ def _discord_action_lines(actions, sprite_assets):
                 f"      if(matches.length!==1)throw new Error({_json('Expected exactly one assignable role named ' + action['name'])});\n"
             )
             operation = "add" if action["kind"] == "add_role" else "remove"
+            reason = (
+                "ScratchCode role command"
+                if action["target"] == "selected_member"
+                else "ScratchCode event role action"
+            )
             lines.append(
-                f"      await selectedMember.roles.{operation}(matches[0],'ScratchCode role command');\n    }}\n"
+                f"      await selectedMember.roles.{operation}(matches[0],{_json(reason)});\n    }}\n"
             )
         elif action["kind"] == "embed":
             spec = action["spec"]
