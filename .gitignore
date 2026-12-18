@@ -1,0 +1,19 @@
+# Local Discord credentials; never commit this file.
+env.token
+
+# ScratchCode build outputs.
+build/
+*.sb3
+/example build/*/*.html
+/example build/*/*.js
+
+# Python bytecode and local environments.
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local dependency folders and operating-system files.
+node_modules/
+.DS_Store
+Thumbs.db
