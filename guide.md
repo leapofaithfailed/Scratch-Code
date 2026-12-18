@@ -264,8 +264,9 @@ use its full `compile.sh` path as described in the new-workspace section.
 
 ### Choose an output target
 
-The default target is Scratch. Use `--target` to build a browser project or
-Discord bot from `.sc` source:
+`compile.sh` can build all four targets. To choose interactively, run it without
+arguments and select the source file and target from its menus. To build your
+own project or select an output path directly, pass the source and `--target`:
 
 ```sh
 ./compile.sh examples/hello.sc --target html -o game.html
@@ -618,32 +619,94 @@ index, glide, backdrop-click events, or the full Scratch extension set. The
 generated stage and sprite assets are intentionally simple, and custom
 costumes/backdrops must be added after importing into Scratch.
 
-## 10. Browser target details
+## 10. HTML and JavaScript browser targets
 
-Compile the Scratch-style project in the earlier example with
-`--target html` or `--target js`. The browser output supports the common event,
-control-flow, movement, looks, variable, list, sensing, operator, broadcast,
-and `beep` sound commands described above. Sprite art is embedded as a data
-URI. The canvas is 480 by 360 logical pixels and uses Scratch-like centered
-coordinates.
+HTML and JavaScript use the same Scratch-style `.sc` syntax; the target only
+changes how the browser project is packaged. For example, save this as
+`game.sc`:
 
-Open the HTML output directly in a modern browser. To use the JavaScript target,
-add a script tag to an HTML page:
+```text
+project "Keyboard Explorer"
+var steps = 0
+
+sprite Explorer {
+  when flag {
+    set steps to 0
+    go_to 0, 0
+    say "Use the right arrow to move." for 2
+  }
+
+  when key "right arrow" {
+    move 15
+    change steps by 1
+  }
+
+  when key "space" {
+    if steps >= 5 {
+      say "You reached five steps!"
+    } else {
+      think "Keep moving!"
+    }
+  }
+}
+```
+
+Compile the same source to either browser target:
+
+```sh
+./compile.sh game.sc --target html -o build/game.html
+./compile.sh game.sc --target js -o build/game.js
+```
+
+You can also run `./compile.sh` without arguments and choose HTML or JavaScript
+from the target menu. For a project outside the compiler repository, pass its
+`.sc` path directly to the wrapper as described in the new-workspace section.
+
+The browser runtime provides a 480 by 360 stage with Scratch-like centered
+coordinates and a **Green flag** button. `when flag`, `when key`, `when
+clicked`, and `when message` scripts run in the browser; `when clicked` responds
+to clicking a visible sprite. `broadcast` starts matching message scripts.
+
+The browser target supports the core commands described earlier, including
+`if`/`else`, loops, `wait`, movement and position, speech/thought, show/hide,
+size changes, variables, list add/clear, sensing, math and boolean operators,
+and the generated `beep` sound. Useful browser reporters include
+`key_pressed("space")`, `touching("edge")`, `distance_to("mouse-pointer")`,
+`mouse_x`, `mouse_y`, and `mouse_down`. Sprite images are embedded in the
+output, so the generated page or script does not need the original image files
+at runtime.
+
+### HTML output
+
+The `.html` file is a complete page with its CSS and JavaScript included. Open
+it directly in a modern browser; no separate server or JavaScript package is
+needed for a basic project.
+
+### JavaScript output
+
+The `.js` file is a browser script, not a Node.js program. Include it in an
+HTML page:
 
 ```html
 <script src="game.js"></script>
 ```
 
-The generated script adds its own stage and CSS when it loads. It is not a
-standalone Node.js program. The browser target currently does not implement
-pen drawing, clones, backdrop switching, clone-start events, or microphone and
-answer reporters. It also uses one costume per sprite; add more Scratch
-costumes manually if you need them.
+When it loads, the script adds its own stage and styling. It uses an existing
+`<main id="scratchcode">` element if present, or creates one in the page body.
+
+Both browser targets are a practical subset rather than a full Scratch
+implementation. They do not support pen drawing, clones, clone-start events,
+backdrop switching, `answer` or `loudness` reporters, or custom sounds other
+than `beep`. Each sprite has one costume; additional costumes and backdrops
+must be added separately in Scratch.
 
 ## 11. Discord bot target
 
-Discord uses a few target-specific event words, but keeps the same simple
-one-command-per-line and brace syntax:
+The Discord target uses the same simple `.sc` line and brace syntax, but a bot
+file describes Discord handlers rather than Scratch sprite scripts. It needs
+exactly one `bot` declaration and at least one message or slash handler. A
+`sprite` declaration is only an image attachment; it does not create a
+Scratch sprite:
 
 ```text
 bot "My Bot"
@@ -674,6 +737,20 @@ Discord slash command; names must be 1-32 lowercase letters, numbers, hyphens,
 or underscores. Add an optional description after the name; without one, the
 compiler creates a default description. `bot` supplies a startup label; create
 and name the actual Discord application in Discord's Developer Portal.
+
+Handler syntax at a glance:
+
+| `.sc` statement | What it does |
+| --- | --- |
+| `on message "!hello" { ... }` | Runs when a non-bot message exactly matches the text |
+| `slash "ping" description "Replies to ping" { ... }` | Creates a slash command and runs its handler |
+| `reply "Hello!"` | Sends a text response |
+| `reply_sprite "Mascot"` | Attaches a declared PNG sprite |
+| `embed { ... }` | Sends a Discord embed |
+| `edit "Updated text"` | Edits the most recent response from that handler |
+
+These are fixed responses: Discord handlers do not currently support command
+arguments, variables, conditions, permissions, or other Discord events.
 
 Inside handlers, `reply "text"` sends a text response. `reply_sprite "Name"`
 attaches the named sprite image. `edit "text"` edits the most recent response
@@ -709,6 +786,10 @@ Compile and prepare the runtime:
 ./compile.sh examples/discord_bot.sc --target discord -o bot.js
 npm install discord.js@14
 ```
+
+You can also choose **Discord bot** in the `compile.sh` menu. When building a
+bot source from another workspace, pass that `.sc` file's path to the
+compiler's `compile.sh` and add `--target discord`.
 
 The bot runtime requires Node.js 18 or newer.
 
