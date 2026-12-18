@@ -70,14 +70,16 @@ Scratch, browser, and Discord targets with their compiled output and instruction
 
 The HTML target is a self-contained browser game. The JS target is a browser
 script with embedded sprite art and styling. The Discord target emits a
-discord.js bot with source-defined slash commands, embeds, PNG sprite replies,
-and response editing. After a Discord build, the compiler asks whether to run
-the bot immediately.
+discord.js bot with source-defined prefix commands and aliases, parsed
+arguments, private messages, slash commands, embeds, PNG sprite replies, and
+response editing. A bot needs only `DISCORD_TOKEN` for normal operation; an
+application ID is discovered after login, and a server ID is only an optional
+shortcut for testing slash commands. After a Discord build, the compiler asks
+whether to run the bot immediately.
 
-For Discord credentials and command registration settings, copy
-[`env.token.example`](./env.token.example) to `env.token` and fill in its
-values. The generated bot reads this file when it starts; secrets are not
-embedded in the generated JavaScript.
+For Discord credentials, copy [`env.token.example`](./env.token.example) to
+`env.token` and fill in the bot token. The generated bot reads this file when
+it starts; secrets are not embedded in the generated JavaScript.
 
 ## Language
 

@@ -1,6 +1,8 @@
 import json
 import os
+import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -232,9 +234,198 @@ class CompilerTests(unittest.TestCase):
         self.assertIn("env.token", generated)
         self.assertIn("process.env.DISCORD_CLIENT_ID", generated)
         self.assertIn("process.env.DISCORD_GUILD_ID", generated)
+        self.assertIn("ready.application.id", generated)
         self.assertIn("Routes.applicationGuildCommands", generated)
         self.assertIn("process.env.DISCORD_TOKEN", generated)
         self.assertNotIn("DISCORD_TOKEN=", generated)
+
+    def test_discord_prefix_commands_support_aliases_arguments_and_dm_actions(self):
+        source = (
+            'bot "Prefix Bot"\n'
+            'prefix "!"\n'
+            'prefix "?"\n'
+            'command "hello" aliases "hi, hey" {\n'
+            '  reply "Hi {user}, {arg1}. All: {args}; raw: {raw_args}; count: {arg_count}."\n'
+            '  dm "Private message for {args}."\n'
+            '  react "👋"\n'
+            '}\n'
+            'slash "whisper" description "DM a selected member" {\n'
+            '  dm_member "Hello {member}, from {user}."\n'
+            '  reply_no_mention "Sent a DM to {member_mention}."\n'
+            '}\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "prefix_bot.sc"
+            output_path = Path(directory) / "prefix_bot.js"
+            source_path.write_text(source, encoding="utf-8")
+            compile_file(source_path, output_path, target="discord")
+            generated = output_path.read_text(encoding="utf-8")
+
+        self.assertIn('const prefixes=["!","?"]', generated)
+        self.assertIn('["hello",async (message,parsed)', generated)
+        self.assertIn('["hi",async (message,parsed)', generated)
+        self.assertIn('["hey",async (message,parsed)', generated)
+        self.assertIn("function parsePrefixCommand(content)", generated)
+        self.assertIn("context.prefixArgs=parsed.args", generated)
+        self.assertIn('await user.send(renderText("Private message for {args}."', generated)
+        self.assertIn('await selectedMember.send(renderText("Hello {member}, from {user}."', generated)
+        self.assertIn("allowedMentions:{parse:[]}", generated)
+        self.assertIn("PermissionFlagsBits.AddReactions", generated)
+        self.assertIn('setDescription("Member to send a direct message to")', generated)
+
+    def test_discord_prefix_commands_require_valid_unique_prefixes_and_names(self):
+        invalid_sources = (
+            'bot "Test"\ncommand "hello" {\n  reply "Hi."\n}\n',
+            'bot "Test"\nprefix "!"\nprefix "!"\ncommand "hello" {\n  reply "Hi."\n}\n',
+            'bot "Test"\nprefix "!"\ncommand "hello" aliases "HELLO" {\n  reply "Hi."\n}\n',
+            'bot "Test"\nprefix "too long"\ncommand "hello" {\n  reply "Hi."\n}\n',
+            'bot "Test"\nprefix "!"\ncommand "bad name" {\n  reply "Hi."\n}\n',
+            'bot "Test"\non message "!dm" {\n  dm_member "Hello."\n}\n',
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "invalid.sc"
+            for source in invalid_sources:
+                source_path.write_text(source, encoding="utf-8")
+                with self.assertRaises(CompileError):
+                    compile_file(source_path, Path(directory) / "invalid.js", target="discord")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for prefix runtime test")
+    def test_discord_prefix_command_parses_alias_arguments_and_sends_dm(self):
+        source = (
+            'bot "Prefix Bot"\n'
+            'prefix "!"\n'
+            'command "hello" aliases "hi" {\n'
+            '  reply "Hi {user}, {arg1}; all={args}; raw={raw_args}; count={arg_count}."\n'
+            '  reply_no_mention "{user_mention}"\n'
+            '  dm "Private {arg2}."\n'
+            '  react "👋"\n'
+            '}\n'
+        )
+        discord_stub = r'''
+const Events={ClientReady:"ready",MessageCreate:"messageCreate"};
+const GatewayIntentBits={Guilds:1,GuildMessages:2,MessageContent:4};
+const PermissionFlagsBits={SendMessages:1,AttachFiles:2,EmbedLinks:4,AddReactions:8};
+class Client {
+  constructor(){this.handlers={};this.user={id:"bot",tag:"TestBot"};}
+  on(name,callback){(this.handlers[name]??=[]).push(callback);}
+  once(name,callback){(this.handlers[name]??=[]).push(callback);}
+  login(token){
+    if(token!=="fake-token")throw new Error("Missing token");
+    const permissions={has:()=>true};
+    const botMember={permissions};
+    const author={id:"user",username:"Tester",globalName:"Tester",bot:false,
+      send:async text=>console.log("DM:"+text)};
+    const channel={id:"channel",name:"general",permissionsFor:()=>permissions,
+      send:async()=>({}),};
+    const guild={id:"guild",name:"Test Server",memberCount:1,
+      members:{cache:new Map([["user",{displayName:"Tester"}]]),fetch:async()=>botMember}};
+    const message={content:'!hi "Ada Lovelace" second',author,channel,guild,
+      channelId:"channel",client:this,      reply:async value=>console.log("REPLY:"+(
+        typeof value==="string"?value:JSON.stringify(value))),
+      react:async emoji=>console.log("REACTION:"+emoji)};
+    setImmediate(async()=>{
+      for(const callback of this.handlers[Events.MessageCreate]||[])await callback(message);
+    });
+    return Promise.resolve();
+  }
+}
+module.exports={AttachmentBuilder:class{},ChannelType:{GuildText:0},Client,
+  EmbedBuilder:class{},Events,GatewayIntentBits,PermissionFlagsBits,
+  REST:class{},Routes:{},SlashCommandBuilder:class{}};
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "node_modules" / "discord.js"
+            package.mkdir(parents=True)
+            (package / "index.js").write_text(discord_stub, encoding="utf-8")
+            (root / "env.token").write_text("DISCORD_TOKEN=fake-token\n", encoding="utf-8")
+            source_path = root / "prefix.sc"
+            output_path = root / "prefix.js"
+            source_path.write_text(source, encoding="utf-8")
+            compile_file(source_path, output_path, target="discord")
+            result = subprocess.run(
+                ["node", str(output_path)],
+                cwd=root,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            'REPLY:Hi Tester, Ada Lovelace; all=Ada Lovelace second; '
+            'raw="Ada Lovelace" second; count=2.',
+            result.stdout,
+        )
+        self.assertIn(
+            'REPLY:{"content":"<@user>","allowedMentions":{"parse":[]}}',
+            result.stdout,
+        )
+        self.assertIn("DM:Private second.", result.stdout)
+        self.assertIn("REACTION:👋", result.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for token-only slash test")
+    def test_discord_slash_registration_needs_only_the_bot_token(self):
+        source = (
+            'bot "Token Only"\n'
+            'slash "ping" description "Ping the bot" {\n'
+            '  reply "Pong."\n'
+            '}\n'
+        )
+        discord_stub = r'''
+const Events={ClientReady:"ready"};
+const GatewayIntentBits={Guilds:1};
+const PermissionFlagsBits={SendMessages:1,AttachFiles:2,EmbedLinks:4};
+class Client {
+  constructor(){this.handlers={};this.user={id:"bot",tag:"TestBot"};}
+  once(name,callback){(this.handlers[name]??=[]).push(callback);}
+  on(){}
+  login(token){
+    if(token!=="fake-token")throw new Error("Missing token");
+    setImmediate(async()=>{
+      for(const callback of this.handlers[Events.ClientReady]||[])
+        await callback({user:this.user,application:{id:"application-from-token"}});
+    });
+    return Promise.resolve();
+  }
+}
+class SlashCommandBuilder {
+  setName(name){this.name=name;return this;}
+  setDescription(description){this.description=description;return this;}
+  toJSON(){return {name:this.name,description:this.description};}
+}
+class REST {
+  setToken(token){if(token!=="fake-token")throw new Error("Missing token");return this;}
+  async put(route,{body}){console.log("REGISTER:"+route+":"+body.length);}
+}
+module.exports={AttachmentBuilder:class{},ChannelType:{GuildText:0},Client,
+  EmbedBuilder:class{},Events,GatewayIntentBits,PermissionFlagsBits,REST,
+  Routes:{applicationCommands:id=>"global:"+id,
+    applicationGuildCommands:(id,guild)=>"guild:"+id+":"+guild},
+  SlashCommandBuilder};
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "node_modules" / "discord.js"
+            package.mkdir(parents=True)
+            (package / "index.js").write_text(discord_stub, encoding="utf-8")
+            (root / "env.token").write_text("DISCORD_TOKEN=fake-token\n", encoding="utf-8")
+            source_path = root / "token_only.sc"
+            output_path = root / "token_only.js"
+            source_path.write_text(source, encoding="utf-8")
+            compile_file(source_path, output_path, target="discord")
+            result = subprocess.run(
+                ["node", str(output_path)],
+                cwd=root,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("REGISTER:global:application-from-token:1", result.stdout)
 
     def test_discord_management_actions_check_permissions_and_add_member_options(self):
         source = (

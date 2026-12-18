@@ -1,6 +1,13 @@
 bot "ScratchCode Example Bot"
 
+prefix "!"
+
 sprite Mascot from "../assets/sprites/bot_mascot.png" {
+}
+
+command "greet" aliases "hi" {
+  reply "Hello {user}! You said: {args}"
+  dm "Thanks for trying the ScratchCode example bot."
 }
 
 on message "!hello" {

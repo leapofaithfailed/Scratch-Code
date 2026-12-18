@@ -95,6 +95,9 @@ def _parse_header(text, line, opens):
     if not opens and (node := match(r'bot\s+(?P<name>.+)', "bot")):
         node["name"] = _literal_text(node["name"], line)
         return node
+    if not opens and (node := match(r'prefix\s+(?P<value>.+)', "bot_prefix")):
+        node["value"] = _literal_text(node["value"], line)
+        return node
     if opens and (node := match(
         r'sprite\s+(?P<name>[\w -]+?)(?:\s+from\s+(?P<asset>.+))?',
         "sprite",
@@ -120,6 +123,18 @@ def _parse_header(text, line, opens):
         return node
     if opens and (node := match(r'on\s+message\s+(?P<value>.+)', "event")):
         node.update(event="bot_message", value=_literal_text(node["value"], line))
+        return node
+    if opens and (node := match(
+        r'command\s+(?P<value>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')'
+        r'(?:\s+aliases\s+(?P<aliases>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\'))?',
+        "event",
+    )):
+        aliases = _literal_text(node["aliases"], line) if node.get("aliases") else ""
+        node.update(
+            event="bot_prefix_command",
+            value=_literal_text(node["value"], line),
+            aliases=[alias.strip() for alias in aliases.split(",") if alias.strip()],
+        )
         return node
     if opens and (node := match(r'on\s+reaction\s+(?P<value>.+)', "event")):
         node.update(event="reaction", value=_literal_text(node["value"], line))
@@ -165,6 +180,8 @@ def _parse_header(text, line, opens):
         return node
     if node := match(r"reply\s+(?P<expr>.+)", "bot_reply"):
         return node
+    if node := match(r"reply_no_mention\s+(?P<expr>.+)", "bot_reply_no_mention"):
+        return node
     if node := match(r"reply_sprite\s+(?P<expr>.+)", "bot_sprite"):
         return node
     if node := match(r"edit\s+(?P<expr>.+)", "bot_edit"):
@@ -209,6 +226,7 @@ def _parse_header(text, line, opens):
         (r"add_role\s+(?P<expr>.+)", "bot_add_role"),
         (r"remove_role\s+(?P<expr>.+)", "bot_remove_role"),
         (r"dm\s+(?P<expr>.+)", "bot_dm"),
+        (r"dm_member\s+(?P<expr>.+)", "bot_dm_member"),
         (r"react\s+(?P<expr>.+)", "bot_react"),
         (r"add\s+(?P<expr>.+)\s+to\s+(?P<name>[A-Za-z_]\w*)", "list_add"),
         (r"clear\s+(?P<name>[A-Za-z_]\w*)", "list_delete_all"),

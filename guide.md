@@ -921,6 +921,12 @@ on message "!hello" {
   edit "This greeting was edited."
 }
 
+prefix "!"
+command "hello" aliases "hi, hey" {
+  reply "Hi {user}! You said: {args}"
+  dm "I sent you a private greeting."
+}
+
 slash "ping" description "Replies with a mascot embed" {
   embed {
     title "Pong!"
@@ -945,8 +951,11 @@ Handler syntax at a glance:
 | `.sc` statement | What it does |
 | --- | --- |
 | `on message "!hello" { ... }` | Runs when a non-bot message exactly matches the text |
+| `prefix "!"` | Adds a prefix for commands |
+| `command "hello" aliases "hi, hey" { ... }` | Runs a prefix command or one of its aliases |
 | `slash "ping" description "Replies to ping" { ... }` | Creates a slash command and runs its handler |
 | `reply "Hello!"` | Sends a text response |
+| `reply_no_mention "Hello!"` | Replies without notifying mentioned users |
 | `reply_sprite "Mascot"` | Attaches a declared PNG sprite |
 | `embed { ... }` | Sends a Discord embed |
 | `edit "Updated text"` | Edits the most recent response from that handler |
@@ -961,18 +970,66 @@ Handler syntax at a glance:
 | `react "👋"` | Adds a reaction to the message that triggered the handler |
 | `on reaction "🔥" { ... }` | Runs when someone adds that reaction |
 | `dm "Hello!"` | Sends a direct message to the person who triggered the handler |
+| `dm_member "Hello!"` | DMs the member selected in a slash command |
 | `add_role "Verified"`, `remove_role "Muted"` | Changes a selected member's role in a slash command |
 | `on member_join "welcome" { ... }` | Sends a welcome response to the named text channel |
 
-Handlers use fixed source-defined text with the built-in placeholders below;
-they do not support general variables, conditions, arbitrary command
-arguments, or arbitrary Discord events. Moderation and role actions add a
-required `member` selector to the slash command automatically.
+Handlers use fixed source-defined text with built-in placeholders; they do not
+support general variables, conditions, arbitrary Discord events, or arbitrary
+command code. Prefix commands can read command arguments with placeholders,
+and moderation, role, and selected-member DM actions add a required `member`
+selector to the slash command automatically.
 
 Inside handlers, `reply "text"` sends a text response. `reply_sprite "Name"`
 attaches the named sprite image. `edit "text"` edits the most recent response
 sent by that handler; put it after a `reply`, `embed`, or `reply_sprite`.
 Multiple replies are allowed, and `edit` affects the most recent one.
+
+### Prefix commands, aliases, and arguments
+
+Declare one or more prefixes at the top level, then add prefix command blocks.
+Command names and aliases are case-insensitive; a command matches only the
+first token after the configured prefix:
+
+```text
+bot "Helper Bot"
+prefix "!"
+prefix "?"
+
+command "hello" aliases "hi, hey" {
+  reply "Hi {user}! You said: {args}"
+  dm "I sent you a private greeting, {user}."
+}
+
+command "repeat" aliases "echo" {
+  reply_no_mention "{args}"
+}
+```
+
+`!hello World` and `!hi World` run the same handler. A prefix can be 1-5
+non-space characters. Prefix commands need at least one `prefix` declaration;
+each command name and alias must be 1-32 letters, numbers, underscores, or
+hyphens. Duplicate prefixes or command names/aliases are compile errors.
+
+Prefix command arguments are split on spaces. Single- or double-quoted
+arguments can contain spaces, and a backslash inside quotes escapes the next
+character. For example, `!hello "Ada Lovelace"` has `{arg1}` equal to
+`Ada Lovelace`. Use `{args}` for all parsed arguments joined with spaces,
+`{raw_args}` for the original text after the command name, `{arg1}`, `{arg2}`,
+and so on for individual arguments, and `{arg_count}` for the number of
+arguments. Missing numbered arguments expand to an empty string.
+
+`reply` preserves Discord's normal mention behavior. Use
+`reply_no_mention "text"` when message content should not ping users or roles;
+this sets `allowedMentions` to an empty parse list. `dm` sends a private
+message to the person who ran the prefix command. It does not accept an
+arbitrary user ID or mention as a recipient. Users may have DMs disabled, in
+which case Discord rejects the send and the runtime logs the error.
+
+Prefix commands can use the other message actions too, including embeds,
+sprites, reactions, and permission-checked channel or message management.
+`react` adds the reaction to the command message, and `delete_trigger` deletes
+that command message (with the same Manage Messages checks as before).
 
 ### Delete, pin, and manage channels
 
@@ -1071,9 +1128,9 @@ the bot's.
 
 ### Reactions and direct messages
 
-Use `react` in an `on message` or `on reaction` handler to add a reaction to the
-message that triggered it. It requires both the person who triggered the
-handler and the bot to have **Add Reactions** in that channel.
+Use `react` in an `on message`, prefix command, or `on reaction` handler to add
+a reaction to the message that triggered it. It requires both the person who
+triggered the handler and the bot to have **Add Reactions** in that channel.
 
 An `on reaction` handler matches the exact Unicode or custom emoji string:
 
@@ -1093,6 +1150,20 @@ on message "!hello" {
 to the joining member in an `on member_join` handler). It does not message an
 arbitrary user. Discord may prevent a DM when the recipient's privacy settings
 do not allow it; the bot logs that delivery error.
+
+Use `dm_member` in a slash command when you want to message a selected member
+instead of the person running the command:
+
+```text
+slash "private-welcome" description "Send a private welcome" {
+  dm_member "Hi {member}, {user} sent you a private welcome."
+  reply_no_mention "Sent the private message."
+}
+```
+
+The compiler adds a required `member` selector. The bot only DMs that
+slash-selected server member; it does not resolve arbitrary user IDs or
+mentions. Discord privacy settings can still block delivery.
 
 Reaction handlers ignore reactions from bots. The compiler enables the
 reaction gateway intent and required partial message data when `on reaction`
@@ -1141,7 +1212,8 @@ action in the same slash command.
 
 ### Built-in text placeholders
 
-Use these placeholders inside `reply` and `dm` text:
+Use these placeholders inside `reply`, `reply_no_mention`, `edit`, and `dm`
+text:
 
 | Placeholder | Value |
 | --- | --- |
@@ -1152,13 +1224,19 @@ Use these placeholders inside `reply` and `dm` text:
 | `{member_mention}` | Mention of that member |
 | `{member_id}` | That member's Discord user ID |
 | `{server}` | Server name |
+| `{server_id}` | Server ID |
 | `{member_count}` | Current server member count |
 | `{channel}` | Channel name receiving the response |
+| `{channel_id}` | Channel ID |
+
+Prefix commands also support `{prefix}`, `{command}`, `{args}`, `{raw_args}`,
+`{arg_count}`, and numbered `{arg1}`, `{arg2}`, etc. `{args}` joins parsed
+arguments with spaces; `{raw_args}` preserves the original argument text.
 
 For example, `{user}` is the staff member invoking a role slash command, while
-`{member}` is the person selected in its `member` option. On message, reaction,
-and member-join handlers, `{user}` and `{member}` refer to the person who
-triggered the event.
+`{member}` is the person selected in its `member` option. On message,
+prefix-command, reaction, and member-join handlers, `{user}` and `{member}`
+refer to the person who triggered the event.
 
 Create an embed with an `embed` block:
 
@@ -1229,13 +1307,20 @@ cp env.token.example env.token
 
 `env.token` uses simple `NAME=value` lines. Lines beginning with `#` are
 comments; matching single or double quotes around a value are optional. Do not
-use shell substitutions or inline comments. The supported settings are:
+use shell substitutions or inline comments. Only the bot token is required:
 
 - `DISCORD_TOKEN` (required): your bot token.
-- `DISCORD_CLIENT_ID` (optional; alias `CLIENT_ID`): the application ID used
-  when registering slash commands. The bot can use its application ID if unset.
-- `DISCORD_GUILD_ID` (optional; alias `GUILD_ID`): register slash commands to
-  this server for faster testing. Without it, commands are registered globally.
+- `DISCORD_GUILD_ID` (optional; alias `GUILD_ID`): register slash commands in
+  one server for faster development. Without it, commands are registered
+  globally.
+- `DISCORD_CLIENT_ID` (optional; alias `CLIENT_ID`): override the application
+  ID used for registration. The bot discovers its application ID after login,
+  so this is not needed for normal use.
+
+Copy the example file, put your bot token in `DISCORD_TOKEN`, and leave the
+optional values commented out if you do not need them. You do not need to look
+up or enter a client ID or guild ID for a basic bot. Global slash commands can
+take a while to appear in Discord; a guild ID is only a development shortcut.
 
 The generated bot checks `env.token` in the current directory and near its
 generated file. Set `SCRATCHCODE_ENV_FILE` to an explicit path if storing the
@@ -1252,11 +1337,12 @@ Never put a real token in an `.sc` file or commit `env.token` to source control.
 The compiler does not copy or embed this file or its values; the generated bot
 loads it at runtime. The repository ignores `env.token` by default.
 
-The Discord target handles exact text matches, slash commands, reactions,
-member-join welcome handlers, direct messages, built-in text placeholders,
-embeds, PNG attachments, message/channel management, role changes, and the
-listed member moderation actions. General command arguments, arbitrary
-variables, conditions, and other Discord events are not supported.
+The Discord target handles exact text matches, configurable prefix commands
+with aliases and parsed arguments, slash commands, reactions, member-join
+welcome handlers, direct messages, built-in text placeholders, embeds, PNG
+attachments, message/channel management, role changes, and the listed member
+moderation actions. General variables, conditions, and other Discord events
+are not supported.
 
 Slash commands are source-defined. On startup, the bot replaces the
 application's global or configured guild slash-command set with the declarations
