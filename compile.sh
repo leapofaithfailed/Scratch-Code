@@ -11,15 +11,15 @@ set --
 while IFS= read -r source_file; do
   set -- "$@" "$source_file"
 done <<EOF
-$(find "$SCRIPT_DIR" \( -type d \( -name .git -o -name node_modules -o -name __pycache__ \) -prune \) -o -type f -name '*.sc' -print | sort)
+$(find "$SCRIPT_DIR" \( -type d \( -name .git -o -name node_modules -o -name __pycache__ \) -prune \) -o -type f \( -name '*.sc' -o -name '*.scb' \) -print | sort)
 EOF
 
 if [ "$#" -eq 0 ]; then
-  printf 'No .sc files found under %s\n' "$SCRIPT_DIR" >&2
+  printf 'No .sc or .scb files found under %s\n' "$SCRIPT_DIR" >&2
   exit 1
 fi
 
-printf 'Choose a .sc source file:\n'
+printf 'Choose a .sc or .scb source file:\n'
 index=1
 for source_file do
   printf '  %s) %s\n' "$index" "$source_file"
@@ -46,6 +46,12 @@ while [ -z "$selected_source" ]; do
   fi
 done
 
+case "$selected_source" in
+  *.scb)
+    printf '\nCompiling a backend source as JavaScript.\n'
+    target=backend
+    ;;
+  *)
 printf '\nChoose an output type:\n'
 printf '  1) Scratch project (.sb3)\n'
 printf '  2) Web page (.html)\n'
@@ -66,6 +72,8 @@ while [ -z "$target" ]; do
     *) printf 'Choose 1, 2, 3, or 4.\n' ;;
   esac
 done
+    ;;
+esac
 
 printf 'Output file (leave empty for the default name): '
 if ! IFS= read -r output_path; then

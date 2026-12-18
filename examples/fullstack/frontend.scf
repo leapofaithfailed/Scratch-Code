@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ScratchCode Notes</title>
+  <style>
+    body { font: 1rem system-ui, sans-serif; margin: 3rem auto; max-width: 42rem; padding: 0 1rem; }
+    form { display: flex; gap: .5rem; }
+    input { flex: 1; padding: .6rem; }
+    button { cursor: pointer; padding: .6rem 1rem; }
+    li { margin: .5rem 0; }
+    #status { min-height: 1.5rem; }
+  </style>
+</head>
+<body>
+  <h1>ScratchCode Notes</h1>
+  <p>This frontend uses the named API routes in <code>backend.scb</code>.</p>
+  <form id="note-form">
+    <input id="note-text" aria-label="New note" placeholder="Write a note" required>
+    <button>Add note</button>
+  </form>
+  <button id="clear-notes" type="button">Clear notes</button>
+  <p id="status" role="status"></p>
+  <ul id="notes"></ul>
+  <script>
+    const form = document.querySelector("#note-form");
+    const input = document.querySelector("#note-text");
+    const list = document.querySelector("#notes");
+    const status = document.querySelector("#status");
+
+    async function refreshNotes() {
+      try {
+        const notes = await scratchAPI.listNotes();
+        list.replaceChildren(...notes.map(note => {
+          const item = document.createElement("li");
+          item.textContent = note.text ?? JSON.stringify(note);
+          return item;
+        }));
+        status.textContent = "";
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    }
+
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      try {
+        await scratchAPI.createNote({ text: input.value });
+        input.value = "";
+        await refreshNotes();
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    });
+
+    document.querySelector("#clear-notes").addEventListener("click", async () => {
+      try {
+        await scratchAPI.clearNotes();
+        await refreshNotes();
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    });
+
+    refreshNotes();
+  </script>
+</body>
+</html>

@@ -1,17 +1,20 @@
 # ScratchCode Language Guide
 
-ScratchCode is a small text language for creating Scratch 3 projects. Write a
-program in a `.sc` file, compile it to `.sb3`, then import that project into
-Scratch. The compiler creates the Scratch blocks and the project archive; it
-does not translate the program into Python or JavaScript.
+ScratchCode includes `.sc` for Scratch 3 projects, `.scb` for small HTTP
+backends, and `.scf` HTML pages for full-stack browser projects. Compile `.sc`
+to `.sb3` to import into Scratch, compile `.scb` to a Node.js server, or run an
+`.scb` and `.scf` together with `run-full.sh`.
 
-ScratchCode is intentionally a starter subset of Scratch. This guide describes
-the syntax currently implemented by the compiler.
+The `.sc` language intentionally implements a starter subset of Scratch. The
+backend and frontend targets are also small development tools, not general
+purpose frameworks. This guide describes the syntax and behavior implemented
+by the compiler and runtime.
 
 ## 1. Requirements
 
 - Python 3.10 or newer
 - This repository, with no extra Python packages to install
+- Node.js 18 or newer to run compiled `.scb` backends and full-stack projects
 
 You can keep your `.sc` projects in separate folders; the compiler repository
 does not have to be inside each project. See the new-workspace instructions
@@ -150,6 +153,15 @@ Set-Location 'C:\path\to\MyGame'
 py -m scratchcode game.sc
 ```
 
+You can compile a backend from PowerShell with:
+
+```powershell
+py -m scratchcode backend.scb --target backend -o build\backend.js
+```
+
+To run both `.scb` and `.scf` sources together, use `run-full.sh` from Linux,
+macOS, WSL, or Git Bash.
+
 Use the same `--target html` or `--target js` options in PowerShell. A custom
 sprite path is relative to `game.sc`, so for example
 `from "assets/sprites/player.svg"` refers to
@@ -265,14 +277,19 @@ use its full `compile.sh` path as described in the new-workspace section.
 
 ### Choose an output target
 
-`compile.sh` can build all four targets. To choose interactively, run it without
-arguments and select the source file and target from its menus. To build your
-own project or select an output path directly, pass the source and `--target`:
+`compile.sh` can build the Scratch, browser, Discord, and backend targets. To
+choose interactively, run it without arguments and select the source file and
+target from its menus. To build your own project or select an output path
+directly, pass the source and `--target`:
+
+The interactive menu lists both `.sc` and `.scb` sources. Selecting a `.scb`
+automatically selects the backend JavaScript target.
 
 ```sh
 ./compile.sh examples/hello.sc --target html -o game.html
 ./compile.sh examples/hello.sc --target js -o game.js
 ./compile.sh examples/discord_bot.sc --target discord -o bot.js
+./compile.sh examples/fullstack/backend.scb --target backend -o build/backend.js
 ```
 
 | Target | Output | How to use it |
@@ -281,11 +298,195 @@ own project or select an output path directly, pass the source and `--target`:
 | `html` | `.html` | Open in a modern browser; CSS, JavaScript, and sprite images are embedded |
 | `js` | `.js` | Include as a script in a browser page; it injects its own canvas, CSS, and sprite images |
 | `discord` | `.js` | Run with Node.js and the `discord.js` package |
+| `backend` | `.js` | Run the generated Node.js HTTP server |
 
 The `html` and `js` targets are browser projects, not Node.js programs. Both
 embed sprite image data, so the generated output does not need the original
 asset files beside it. Browser projects support a practical subset of Scratch
 blocks; the limitations are listed near the end of this guide.
+
+### Full-stack backend and frontend
+
+ScratchCode full-stack projects use two source files:
+
+- `.scb` describes a small JSON HTTP backend. It can also be compiled to a
+  standalone Node.js `.js` server with the `backend` target.
+- `.scf` is an HTML page containing its own CSS and browser JavaScript. The
+  development server serves it as written and injects `scratchAPI` functions
+  for the named routes in the `.scb` file.
+
+The full-stack runner does not write compiled files. It evaluates the backend
+through Node.js in memory, serves the `.scf` and project assets, and starts two
+local development servers. This is a simple development runtime, not a
+production hosting or database system.
+
+### Start both servers
+
+From a project folder containing `backend.scb` and `frontend.scf`, run
+ScratchCode's wrapper:
+
+```sh
+~/Scratch-Code/run-full.sh backend.scb frontend.scf
+```
+
+By default, the frontend opens at <http://localhost:4173/> and the JSON
+backend at <http://localhost:4174/>. The command stays in the foreground;
+press Ctrl+C to stop both servers. To use different ports:
+
+```sh
+~/Scratch-Code/run-full.sh backend.scb frontend.scf \
+  --frontend-port 5173 --backend-port 5174
+```
+
+The servers bind to `127.0.0.1` by default and are only reachable from the
+local computer. You can specify `--host 0.0.0.0` to let other devices reach
+them, but the development server has no authentication; only do this on a
+trusted network.
+
+To run in the background, the script saves a PID and log file in the
+`.scratchcode/` directory beside the frontend source:
+
+```sh
+~/Scratch-Code/run-full.sh backend.scb frontend.scf --background
+```
+
+Use the stop command from that same project folder:
+
+```sh
+~/Scratch-Code/run-full.sh --stop
+```
+
+Background logs are in `.scratchcode/run-full.log`. The folder is ignored by
+Git. If the ports are already in use, choose different ports or stop the other
+server first.
+
+For a complete example in this repository:
+
+```sh
+cd examples/fullstack
+../../run-full.sh backend.scb frontend.scf
+```
+
+To keep a full-stack project in a new workspace, put its `.scb`, `.scf`, and
+optional `assets/` directory together. From that folder, call the runner using
+its full path, for example `~/Scratch-Code/run-full.sh backend.scb frontend.scf`.
+The `.scb` and `.scf` remain source files; `--background` creates only the
+ignored local `.scratchcode/` PID and log files.
+
+### Backend source (`.scb`)
+
+Each route has an HTTP method, a unique API name, a URL path, and a block.
+Supported methods are `get`, `post`, `put`, and `delete`:
+
+```text
+backend "Notes API"
+
+store notes
+
+get listNotes "/api/notes" {
+  respond notes
+}
+
+post createNote "/api/notes" {
+  append request.body to notes
+  respond request.body
+}
+
+delete clearNotes "/api/notes" {
+  clear notes
+  respond notes
+}
+
+get greet "/api/greet/{name}" {
+  respond request.path.name
+}
+
+get search "/api/search" {
+  respond request.query.q
+}
+```
+
+The syntax currently supports:
+
+| `.scb` statement/value | What it does |
+| --- | --- |
+| `backend "Notes API"` | Optional name shown in the server log |
+| `store notes` | Creates an empty in-memory list |
+| `get listNotes "/api/notes" { ... }` | Declares a named HTTP route |
+| `respond value` | Returns a JSON value, and must be the final route statement |
+| `request.body` | Reads the parsed JSON request body |
+| `request.body.title` | Reads a named property from a JSON object body |
+| `request.path.name` | Reads a `{name}` path parameter |
+| `request.query.q` | Reads a query-string value |
+| `append request.body to notes` | Adds one value to a declared store |
+| `set notes to request.body` | Replaces the store's current value |
+| `clear notes` | Clears all values from a store |
+
+`respond` can also return quoted text, numbers, booleans, `null`, JSON arrays
+or objects, or a store name. For example, `respond {"ok": true}` returns a JSON
+object. Route paths start with `/`; dynamic path values occupy a full segment,
+such as `/api/users/{id}`. Each method/path pair and each route name must be
+unique. A route must include exactly one final `respond` statement.
+
+Stores exist only in process memory; they start empty when the backend starts
+and are lost when it stops. Request bodies are JSON and are limited to 1 MiB.
+The backend returns JSON errors for invalid JSON and unmatched routes. This
+small language does not provide authentication, a database, file writes,
+arbitrary JavaScript, or general-purpose variables and control flow.
+
+To compile a backend separately instead of using the full-stack runner:
+
+```sh
+~/Scratch-Code/compile.sh backend.scb --target backend -o build/backend.js
+node build/backend.js
+```
+
+The generated server uses only Node.js built-in modules; no npm package is
+required.
+
+### Frontend source (`.scf`) and named API calls
+
+An `.scf` file is a normal HTML page. Put CSS in `<style>` and browser code in
+`<script>`. The development server injects a `scratchAPI` object whose
+functions match route names from the `.scb` file:
+
+```html
+<button id="load">Load notes</button>
+<ul id="notes"></ul>
+<script>
+  document.querySelector("#load").addEventListener("click", async () => {
+    const notes = await scratchAPI.listNotes();
+    document.querySelector("#notes").replaceChildren(
+      ...notes.map(note => {
+        const item = document.createElement("li");
+        item.textContent = note.text;
+        return item;
+      })
+    );
+  });
+
+  async function addNote(text) {
+    await scratchAPI.createNote({ text });
+  }
+</script>
+```
+
+For `GET` and `DELETE`, pass an object containing path-parameter values and/or
+query values. The named API helper puts path values in the URL and sends any
+remaining values as query parameters. For `POST` and `PUT`, the object is sent
+as a JSON body:
+
+```js
+await scratchAPI.greet({ name: "Ada" });       // GET /api/greet/Ada
+await scratchAPI.search({ q: "hello" });       // GET /api/search?q=hello
+await scratchAPI.createNote({ text: "Hello" }); // POST JSON body
+```
+
+The browser helper uses the backend port selected by `--backend-port`. Local
+files under a project's `assets/` directory can be referenced by URLs such as
+`/assets/logo.png`. The frontend server only serves the `.scf`, its generated
+API helper, and files inside `assets/`; it does not expose backend source files.
+The API enables local cross-origin requests for development.
 
 ## 3. A complete program
 

@@ -862,11 +862,11 @@ def compile_source(source, asset_base=None):
 
 
 def compile_file(source_path, output_path=None, target="scratch"):
-    """Compile a .sc file for Scratch, browser HTML/JS, or a Discord bot."""
+    """Compile ScratchCode source for Scratch, browser, Discord, or backend JS."""
     source_path = Path(source_path)
     source = source_path.read_text(encoding="utf-8")
     default_output = output_path is None
-    if target not in ("scratch", "html", "js", "discord"):
+    if target not in ("scratch", "html", "js", "discord", "backend"):
         raise CompileError(f"unknown target '{target}'")
     asset_base = source_path.resolve().parent
     if target == "scratch":
@@ -879,15 +879,24 @@ def compile_file(source_path, output_path=None, target="scratch"):
         output_extension = ".html" if target == "html" else ".js"
         project = media = None
     else:
-        from .targets import compile_discord
-        compiled_text = compile_discord(source, asset_base)
+        if target == "discord":
+            from .targets import compile_discord
+            compiled_text = compile_discord(source, asset_base)
+        else:
+            from .backend import compile_backend
+            compiled_text = compile_backend(source)
         output_extension = ".js"
         project = media = None
     if default_output:
-        root = _parse_source(source)
-        title = next((node["name"] for node in root if node["kind"] == "project"), None)
-        if title is None and target == "discord":
-            title = next((node["name"] for node in root if node["kind"] == "bot"), None)
+        root = []
+        if target == "backend":
+            from .backend import parse_backend
+            title = parse_backend(source)["name"]
+        else:
+            root = _parse_source(source)
+            title = next((node["name"] for node in root if node["kind"] == "project"), None)
+            if title is None and target == "discord":
+                title = next((node["name"] for node in root if node["kind"] == "bot"), None)
         title = title or source_path.stem
         basename = re.sub(r"[^\w.-]+", "_", title, flags=re.UNICODE).strip("._") or source_path.stem
         build_root = Path.cwd() / "build"

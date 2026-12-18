@@ -10,13 +10,13 @@ from .compiler import CompileError, compile_file
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="scratchcode",
-        description="Compile a ScratchCode .sc file for Scratch, browser, or Discord.",
+        description="Compile ScratchCode projects for Scratch, browser, Discord, or backend JavaScript.",
     )
-    parser.add_argument("source", type=Path, help="ScratchCode source file (.sc)")
+    parser.add_argument("source", type=Path, help="ScratchCode source file (.sc or .scb)")
     parser.add_argument("-o", "--output", type=Path, help="output file (extension depends on target)")
     parser.add_argument(
         "--target",
-        choices=("scratch", "html", "js", "discord"),
+        choices=("scratch", "html", "js", "discord", "backend"),
         default="scratch",
         help="compile target (default: scratch)",
     )

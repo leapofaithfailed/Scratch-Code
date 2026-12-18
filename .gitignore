@@ -6,6 +6,7 @@ build/
 *.sb3
 /example build/*/*.html
 /example build/*/*.js
+.scratchcode/
 
 # Python bytecode and local environments.
 __pycache__/

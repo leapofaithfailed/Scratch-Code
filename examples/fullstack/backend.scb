@@ -1,0 +1,25 @@
+backend "ScratchCode Notes API"
+
+store notes
+
+get listNotes "/api/notes" {
+  respond notes
+}
+
+post createNote "/api/notes" {
+  append request.body to notes
+  respond request.body
+}
+
+delete clearNotes "/api/notes" {
+  clear notes
+  respond notes
+}
+
+get greet "/api/greet/{name}" {
+  respond request.path.name
+}
+
+get findNotes "/api/search" {
+  respond request.query.q
+}

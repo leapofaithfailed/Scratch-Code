@@ -1,8 +1,9 @@
 # ScratchCode
 
-ScratchCode is a small compiler for `.sc` files. It can build Scratch 3
-projects (`.sb3`), browser projects (HTML or JavaScript), and simple Discord
-bots (JavaScript with discord.js).
+ScratchCode is a small compiler and full-stack development runtime. It can
+build Scratch 3 projects (`.sb3`), browser projects (HTML or JavaScript),
+Discord bots, and JavaScript backends from `.scb` sources. `run-full.sh` runs
+an `.scb` backend alongside an `.scf` frontend on separate local ports.
 
 ## Compile a project
 
@@ -28,8 +29,9 @@ You can also compile with the shell wrapper:
 ./compile.sh
 ```
 
-It will offer numbered choices for the source file and output type, then ask
-where to save the result. Leave the path blank to use `build/target/`. For
+It offers numbered choices for the source file and output type, then asks
+where to save the result. Selecting a `.scb` source automatically chooses its
+backend JavaScript target. Leave the path blank to use `build/target/`. For
 scripting, you can still pass arguments directly:
 
 ```sh
@@ -42,10 +44,29 @@ Choose another output with `--target`:
 ./compile.sh examples/hello.sc --target html -o game.html
 ./compile.sh examples/hello.sc --target js -o game.js
 ./compile.sh examples/discord_bot.sc --target discord -o bot.js
+./compile.sh examples/fullstack/backend.scb --target backend -o backend.js
 ```
 
-The [`example build/`](./example%20build/) folder pairs `.sc` examples for each
-target with their compiled output and instructions.
+## Run a full-stack project
+
+Requires Node.js 18 or newer in addition to Python. From the repository root:
+
+```sh
+cd examples/fullstack
+../../run-full.sh backend.scb frontend.scf
+```
+
+Open the frontend at `http://localhost:4173/`; the backend listens at
+`http://localhost:4174/`. Press Ctrl+C to stop. Add `--background` to run it in
+the background, then use `../../run-full.sh --stop` from the same project
+folder. The frontend calls named backend routes through the injected
+`scratchAPI` object; no build output is written.
+
+See the [full-stack guide](./guide.md#full-stack-backend-and-frontend) for
+the `.scb` syntax, `.scf` API connection, ports, and runtime limits.
+
+The [`example build/`](./example%20build/) folder pairs `.sc` examples for the
+Scratch, browser, and Discord targets with their compiled output and instructions.
 
 The HTML target is a self-contained browser game. The JS target is a browser
 script with embedded sprite art and styling. The Discord target emits a
