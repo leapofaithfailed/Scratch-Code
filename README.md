@@ -47,6 +47,19 @@ Choose another output with `--target`:
 ./compile.sh examples/fullstack/backend.scb --target backend -o backend.js
 ```
 
+Check source syntax without creating build output:
+
+```sh
+./check.sh
+./check.sh examples/hello.sc examples/fullstack/backend.scb
+./check.sh --target html examples/hello.sc
+```
+
+With no file arguments, `check.sh` checks `.sc` and `.scb` files under the
+current directory, skipping build and dependency folders. Scratch and Discord
+targets are inferred automatically; use `--target` to check a `.sc` file for a
+specific target.
+
 ## Run a full-stack project
 
 Requires Node.js 18 or newer in addition to Python. From the repository root:

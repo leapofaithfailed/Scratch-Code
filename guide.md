@@ -73,6 +73,26 @@ and options directly:
 The wrapper can be launched from any working directory. It uses `python3`;
 the Python command works on Windows as well.
 
+### Check source syntax
+
+Use `check.sh` to validate `.sc` and `.scb` files without writing compiled
+output:
+
+```sh
+./check.sh
+./check.sh game.sc backend.scb
+./check.sh --target html game.sc
+```
+
+With no file arguments, it checks source files under the current directory and
+skips `build`, `.git`, dependency, and Python cache folders. Scratch projects,
+Discord bots, and backends are detected automatically. Use `--target scratch`,
+`--target html`, `--target js`, or `--target discord` to check `.sc` files for a
+specific compiler target. The command reports each file's errors and returns a
+failing exit status if any source is invalid. Like `compile.sh`, it can be run
+from any working directory; provide source paths relative to that directory
+or use the compiler's full path, for example `~/Scratch-Code/check.sh game.sc`.
+
 In the Scratch editor, choose **File → Load from your computer** and select the
 `.sb3` file. The compiler creates a basic white stage, a short sound named
 `beep`, and a blue circle costume for sprites that do not name a custom asset.
