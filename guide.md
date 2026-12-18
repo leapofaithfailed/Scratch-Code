@@ -748,14 +748,119 @@ Handler syntax at a glance:
 | `reply_sprite "Mascot"` | Attaches a declared PNG sprite |
 | `embed { ... }` | Sends a Discord embed |
 | `edit "Updated text"` | Edits the most recent response from that handler |
+| `delete_reply` | Deletes the latest bot reply in the current channel |
+| `delete_trigger` | Deletes the message that triggered an `on message` handler |
+| `pin_reply` / `unpin_reply` | Pins the latest bot reply, or unpins one pinned by this bot process |
+| `create_channel "announcements"` | Creates a text channel |
+| `delete_channel "old-news"` | Deletes one text channel with that exact name |
+| `rename_channel "news"` | Renames the current text channel |
+| `set_topic "Project updates"` | Sets the current text channel's topic |
+| `timeout_member 600`, `kick_member`, `ban_member` | Moderates a selected member in a slash command |
 
-These are fixed responses: Discord handlers do not currently support command
-arguments, variables, conditions, permissions, or other Discord events.
+Handlers still use fixed source-defined text; they do not support general
+variables, conditions, arbitrary command arguments, or other Discord events.
+The moderation actions are the exception to the no-arguments rule: they add a
+required `member` selector to the slash command automatically.
 
 Inside handlers, `reply "text"` sends a text response. `reply_sprite "Name"`
 attaches the named sprite image. `edit "text"` edits the most recent response
 sent by that handler; put it after a `reply`, `embed`, or `reply_sprite`.
 Multiple replies are allowed, and `edit` affects the most recent one.
+
+### Delete, pin, and manage channels
+
+These actions work in the server and require both the person invoking the
+handler and the bot to have the matching Discord permission:
+
+```text
+on message "!remove-command" {
+  delete_trigger
+}
+
+on message "!remove-last-reply" {
+  delete_reply
+}
+
+on message "!post-rules" {
+  reply "Please follow the server rules."
+  pin_reply
+}
+
+on message "!unpin-rules" {
+  unpin_reply
+}
+
+on message "!make-news" {
+  create_channel "announcements"
+  reply "Created the announcements channel."
+}
+
+on message "!rename-here" {
+  rename_channel "project-news"
+  set_topic "News and project updates"
+  reply "Updated this text channel."
+}
+
+on message "!remove-old-news" {
+  delete_channel "old-news"
+  reply "Removed the old-news channel."
+}
+```
+
+`delete_trigger` removes only the message that exactly matched the current
+`on message` trigger. `delete_reply` deletes only the most recent message sent
+by this bot in the current channel; the bot remembers one latest reply per
+channel while it is running. `pin_reply` pins that latest bot reply.
+`unpin_reply` unpins a bot reply pinned by this process in the current channel.
+The remembered message references are cleared when the bot stops, so these
+actions cannot target arbitrary message IDs.
+
+`create_channel` creates a text channel. `delete_channel` requires exactly one
+text channel with the given name; if there are zero or multiple matches, it
+fails instead of guessing. `rename_channel` and `set_topic` act on the text
+channel where the handler was invoked. Put channel and member changes before
+any response in the handler; slash handlers must include a response after the
+action.
+
+| Action | Required permission for both the invoker and bot |
+| --- | --- |
+| `delete_reply`, `delete_trigger` | Manage Messages |
+| `pin_reply`, `unpin_reply` | Pin Messages |
+| `create_channel`, `delete_channel`, `rename_channel`, `set_topic` | Manage Channels |
+
+No permission declaration is needed in the `.sc` source: the compiler adds
+runtime checks for these actions. If either the invoker or the bot lacks the
+required permission, the action is refused and the failure is reported.
+
+### Member moderation
+
+Member moderation actions are available only in slash handlers. They add a
+required user option named `member` to the slash command; select the member in
+Discord rather than placing an ID in the source:
+
+```text
+slash "timeout" description "Timeout a selected member" {
+  timeout_member 600
+  reply "The selected member was timed out for 10 minutes."
+}
+
+slash "kick" description "Kick a selected member" {
+  kick_member
+  reply "The selected member was kicked."
+}
+
+slash "ban" description "Ban a selected member" {
+  ban_member
+  reply "The selected member was banned."
+}
+```
+
+`timeout_member` takes a duration in seconds from 1 to 2,419,200 (28 days).
+Each slash command may contain only one moderation action. The invoker and bot
+must both have **Moderate Members**, **Kick Members**, or **Ban Members** for
+the corresponding action. Discord also enforces its role hierarchy: the bot
+cannot timeout, kick, or ban a member whose highest role is equal to or above
+the bot's.
 
 Create an embed with an `embed` block:
 
@@ -800,9 +905,21 @@ generated file without starting it. If you choose yes, Node.js and a token in
 until stopped.
 
 Create a Discord application and bot, invite it with the `bot` and
-`applications.commands` scopes, and grant it permission to view channels and
-send messages. If you use `on message`, enable **Message Content Intent** in
-the Developer Portal and allow that intent for the bot.
+`applications.commands` scopes, and grant it the permissions required by the
+actions in your source:
+
+- **View Channels** and **Send Messages** for normal bot replies.
+- **Attach Files** for `reply_sprite`, and **Embed Links** for embeds.
+- **Manage Messages** for message deletion, **Pin Messages** for pinning, and
+  **Manage Channels** for channel creation/deletion/changes.
+- **Moderate Members**, **Kick Members**, and/or **Ban Members** only if the
+  corresponding member action is used.
+
+The person invoking a management or moderation action must also have the
+matching permission. Missing permissions are checked at runtime and reported;
+Discord's role hierarchy and API restrictions still apply. If you use
+`on message`, enable **Message Content Intent** in the Developer Portal and
+allow that intent for the bot.
 
 Copy the example configuration and replace its placeholder values:
 
@@ -835,11 +952,10 @@ Never put a real token in an `.sc` file or commit `env.token` to source control.
 The compiler does not copy or embed this file or its values; the generated bot
 loads it at runtime. The repository ignores `env.token` by default.
 
-The current Discord target is intentionally small: it handles exact text
-matches, slash commands, fixed text replies, embeds, PNG sprite attachments,
-and edits to messages sent earlier in the handler. It does not yet support
-command arguments, variables, conditions, permissions, or other Discord
-events.
+The Discord target handles exact text matches, slash commands, fixed replies,
+embeds, PNG attachments, message/channel management, and the listed member
+moderation actions. General command arguments, variables, conditions, and
+other Discord events are not supported.
 
 Slash commands are source-defined. On startup, the bot replaces the
 application's global or configured guild slash-command set with the declarations

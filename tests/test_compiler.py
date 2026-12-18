@@ -236,6 +236,75 @@ class CompilerTests(unittest.TestCase):
         self.assertIn("process.env.DISCORD_TOKEN", generated)
         self.assertNotIn("DISCORD_TOKEN=", generated)
 
+    def test_discord_management_actions_check_permissions_and_add_member_options(self):
+        source = (
+            'bot "Mod Bot"\n'
+            'on message "!clean" {\n'
+            '  reply "Cleaning up."\n'
+            '  pin_reply\n'
+            '  unpin_reply\n'
+            '  delete_reply\n'
+            '  delete_trigger\n'
+            '}\n'
+            'on message "!channels" {\n'
+            '  create_channel "announcements"\n'
+            '  delete_channel "old-announcements"\n'
+            '  rename_channel "new-name"\n'
+            '  set_topic "Project updates"\n'
+            '}\n'
+            'slash "timeout" description "Timeout a selected member" {\n'
+            '  timeout_member 600\n'
+            '  reply "Timeout applied."\n'
+            '}\n'
+            'slash "kick" description "Kick a selected member" {\n'
+            '  kick_member\n'
+            '  reply "Member kicked."\n'
+            '}\n'
+            'slash "ban" description "Ban a selected member" {\n'
+            '  ban_member\n'
+            '  reply "Member banned."\n'
+            '}\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "mod_bot.sc"
+            output_path = Path(directory) / "mod_bot.js"
+            source_path.write_text(source, encoding="utf-8")
+            compile_file(source_path, output_path, target="discord")
+            generated = output_path.read_text(encoding="utf-8")
+
+        for permission in (
+            "ManageMessages", "PinMessages", "ManageChannels",
+            "ModerateMembers", "KickMembers", "BanMembers",
+        ):
+            self.assertIn(f"PermissionFlagsBits.{permission}", generated)
+        self.assertIn("requireGuildPermission", generated)
+        self.assertIn("actorPermissions?.has(permission)", generated)
+        self.assertIn("botPermissions?.has(permission)", generated)
+        self.assertIn("await message.delete()", generated)
+        self.assertIn("await targetMessage.delete()", generated)
+        self.assertIn("context.guild.channels.create", generated)
+        self.assertIn("Expected exactly one text channel named", generated)
+        self.assertIn('addUserOption(option=>option.setName("member")', generated)
+        self.assertIn('interaction.options.getMember("member")', generated)
+        self.assertIn("selectedMember.timeout(600000", generated)
+        self.assertIn("selectedMember.kick(", generated)
+        self.assertIn("selectedMember.ban(", generated)
+
+    def test_discord_member_moderation_requires_slash_and_valid_timeout(self):
+        invalid_sources = (
+            'bot "Test"\non message "!kick" {\n  kick_member\n}\n',
+            'bot "Test"\nslash "timeout" description "Timeout" {\n  timeout_member 0\n  reply "Done."\n}\n',
+            'bot "Test"\nslash "double" description "Double action" {\n  kick_member\n  ban_member\n  reply "Done."\n}\n',
+            'bot "Test"\nslash "remove" description "Remove trigger" {\n  delete_trigger\n  reply "Done."\n}\n',
+            'bot "Test"\nslash "channel" description "Create channel" {\n  reply "Creating."\n  create_channel "new-channel"\n}\n',
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "invalid.sc"
+            for source in invalid_sources:
+                source_path.write_text(source, encoding="utf-8")
+                with self.assertRaises(CompileError):
+                    compile_file(source_path, Path(directory) / "invalid.js", target="discord")
+
     def test_discord_cli_can_run_compiled_bot_after_confirmation(self):
         output = Path("bot.js")
         with (

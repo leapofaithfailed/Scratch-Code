@@ -594,8 +594,17 @@ def compile_discord(source, asset_base):
                 raise CompileError(f"line {handler['line']}: slash descriptions must be 1-100 characters")
         actions = []
         sent = False
+        member_action_seen = False
+        side_effects = {
+            "bot_create_channel", "bot_delete_channel", "bot_rename_channel", "bot_set_topic",
+            "bot_timeout_member", "bot_kick_member", "bot_ban_member",
+        }
         for statement in handler.get("body", []):
             kind = statement["kind"]
+            if sent and kind in side_effects:
+                raise CompileError(
+                    f"line {statement['line']}: perform this action before sending a response"
+                )
             if kind == "bot_reply":
                 actions.append({"kind": "reply", "text": _literal_text(statement["expr"], statement["line"])})
                 sent = True
@@ -614,19 +623,68 @@ def compile_discord(source, asset_base):
                 if not sent:
                     raise CompileError(f"line {statement['line']}: use `edit` after a reply, embed, or sprite response")
                 actions.append({"kind": "edit", "text": _literal_text(statement["expr"], statement["line"])})
+            elif kind == "bot_delete_reply":
+                actions.append({"kind": "delete_reply"})
+                sent = False
+            elif kind in ("bot_pin_reply", "bot_unpin_reply"):
+                action_kind = "pin_reply" if kind == "bot_pin_reply" else "unpin_reply"
+                actions.append({"kind": action_kind})
+            elif kind == "bot_delete_trigger":
+                if handler["event"] != "bot_message":
+                    raise CompileError(f"line {statement['line']}: `delete_trigger` only works in an `on message` handler")
+                actions.append({"kind": "delete_trigger"})
+            elif kind in ("bot_create_channel", "bot_delete_channel", "bot_rename_channel"):
+                channel_name = _literal_text(statement["expr"], statement["line"])
+                if not channel_name or len(channel_name) > 100:
+                    raise CompileError(f"line {statement['line']}: channel names must be 1-100 characters")
+                action_kind = {
+                    "bot_create_channel": "create_channel",
+                    "bot_delete_channel": "delete_channel",
+                    "bot_rename_channel": "rename_channel",
+                }[kind]
+                actions.append({"kind": action_kind, "name": channel_name})
+            elif kind == "bot_set_topic":
+                topic = _literal_text(statement["expr"], statement["line"])
+                if len(topic) > 1024:
+                    raise CompileError(f"line {statement['line']}: channel topics must be at most 1024 characters")
+                actions.append({"kind": "set_topic", "topic": topic})
+            elif kind in ("bot_timeout_member", "bot_kick_member", "bot_ban_member"):
+                if handler["event"] != "slash":
+                    raise CompileError(f"line {statement['line']}: member moderation actions require a slash command")
+                if member_action_seen:
+                    raise CompileError(f"line {statement['line']}: use only one member moderation action per slash command")
+                member_action_seen = True
+                if kind == "bot_timeout_member":
+                    seconds = int(statement["seconds"])
+                    if not 1 <= seconds <= 2_419_200:
+                        raise CompileError(f"line {statement['line']}: timeout duration must be 1-2419200 seconds")
+                    actions.append({"kind": "timeout_member", "seconds": seconds})
+                elif kind == "bot_kick_member":
+                    actions.append({"kind": "kick_member"})
+                else:
+                    actions.append({"kind": "ban_member"})
             else:
                 raise CompileError(
-                    f"line {statement['line']}: Discord handlers support `reply`, `reply_sprite`, `embed`, and `edit`"
+                    f"line {statement['line']}: unsupported Discord handler statement '{kind}'"
                 )
         if not actions:
-            raise CompileError(f"line {handler['line']}: add a reply, sprite, or embed response")
+            raise CompileError(f"line {handler['line']}: add a Discord response or action")
+        if handler["event"] == "slash" and not sent:
+            raise CompileError(f"line {handler['line']}: slash commands need a reply, sprite, or embed response")
         target.append((handler, actions))
 
     message_code = []
     for handler, actions in message_handlers:
         message_code.append(f"  [{_json(handler['value'])},async message=>{{\n")
+        message_code.append("    const context=message;\n")
         message_code.append("    let sentMessage=null;\n")
-        message_code.append("    const sendMessage=async payload=>{sentMessage=await message.reply(payload);};\n")
+        message_code.append(
+            "    const sendMessage=async payload=>{"
+            "await requireBotChannelPermission(context,PermissionFlagsBits.SendMessages,'Send Messages');"
+            "if(payload.files)await requireBotChannelPermission(context,PermissionFlagsBits.AttachFiles,'Attach Files');"
+            "if(payload.embeds)await requireBotChannelPermission(context,PermissionFlagsBits.EmbedLinks,'Embed Links');"
+            "sentMessage=await message.reply(payload);lastBotReplies.set(context.channelId,sentMessage);};\n"
+        )
         message_code.append("    const editMessage=async payload=>{if(!sentMessage)throw new Error('No bot message to edit');sentMessage=await sentMessage.edit(payload);};\n")
         message_code.extend(_discord_action_lines(actions, sprite_assets))
         message_code.append("  }],\n")
@@ -636,16 +694,37 @@ def compile_discord(source, asset_base):
     for handler, actions in slash_handlers:
         command = handler["value"]
         description = handler.get("description", f"ScratchCode command: /{command}")
+        member_action = next(
+            (action["kind"] for action in actions if action["kind"] in ("timeout_member", "kick_member", "ban_member")),
+            None,
+        )
+        member_option = ""
+        if member_action:
+            descriptions = {
+                "timeout_member": "Member to timeout",
+                "kick_member": "Member to kick",
+                "ban_member": "Member to ban",
+            }
+            member_option = (
+                ".addUserOption(option=>option.setName(\"member\")"
+                f".setDescription({_json(descriptions[member_action])}).setRequired(true))"
+            )
         slash_data.append(
-            f"  new SlashCommandBuilder().setName({_json(command)}).setDescription({_json(description)}).toJSON(),\n"
+            f"  new SlashCommandBuilder().setName({_json(command)}).setDescription({_json(description)})"
+            f"{member_option}.toJSON(),\n"
         )
         slash_code.append(f"  [{_json(command)},async interaction=>{{\n")
+        slash_code.append("    const context=interaction;\n")
         slash_code.append("    let sentMessage=null;\n")
         slash_code.append(
             "    const sendMessage=async payload=>{"
+            "await requireBotChannelPermission(context,PermissionFlagsBits.SendMessages,'Send Messages');"
+            "if(payload.files)await requireBotChannelPermission(context,PermissionFlagsBits.AttachFiles,'Attach Files');"
+            "if(payload.embeds)await requireBotChannelPermission(context,PermissionFlagsBits.EmbedLinks,'Embed Links');"
             "if(!interaction.replied&&!interaction.deferred){"
             "await interaction.reply(payload);sentMessage=await interaction.fetchReply();"
-            "}else{sentMessage=await interaction.followUp(payload);}};\n"
+            "}else{sentMessage=await interaction.followUp(payload);}"
+            "lastBotReplies.set(context.channelId,sentMessage);};\n"
         )
         slash_code.append("    const editMessage=async payload=>{if(!sentMessage)throw new Error('No bot message to edit');sentMessage=await sentMessage.edit(payload);};\n")
         slash_code.extend(_discord_action_lines(actions, sprite_assets))
@@ -662,7 +741,12 @@ def compile_discord(source, asset_base):
   const handler = messageHandlers.get(message.content);
   if (handler) {
     try { await handler(message); }
-    catch (error) { console.error("Message handler failed:", error); }
+    catch (error) {
+      console.error("Message handler failed:", error);
+      if (error instanceof ScratchCodePermissionError) {
+        await message.reply({content:error.message,allowedMentions:{repliedUser:false}}).catch(console.error);
+      }
+    }
   }
 });
 '''
@@ -675,10 +759,11 @@ def compile_discord(source, asset_base):
     try { await handler(interaction); }
     catch (error) {
       console.error("Slash command failed:", error);
+      const content=error instanceof ScratchCodePermissionError?error.message:"Command failed.";
       if (interaction.replied || interaction.deferred) {
-        await interaction.followUp({content:"Command failed.", ephemeral:true}).catch(console.error);
+        await interaction.followUp({content,ephemeral:true}).catch(console.error);
       } else {
-        await interaction.reply({content:"Command failed.", ephemeral:true}).catch(console.error);
+        await interaction.reply({content,ephemeral:true}).catch(console.error);
       }
     }
   }
@@ -709,7 +794,8 @@ def compile_discord(source, asset_base):
 const fs = require("node:fs");
 const path = require("node:path");
 const {{
-  AttachmentBuilder, Client, EmbedBuilder, Events, GatewayIntentBits, REST, Routes, SlashCommandBuilder
+  AttachmentBuilder, ChannelType, Client, EmbedBuilder, Events, GatewayIntentBits,
+  PermissionFlagsBits, REST, Routes, SlashCommandBuilder
 }} = require("discord.js");
 
 function loadEnvFile() {{
@@ -757,6 +843,31 @@ if (!token) {{
   process.exit(1);
 }}
 
+class ScratchCodePermissionError extends Error {{}}
+async function requireGuildPermission(context, permission, label, actionChannel=context.channel) {{
+  if(!context.guild) throw new ScratchCodePermissionError(label+" is only available in a server.");
+  const [actorMember,botMember]=await Promise.all([
+    context.guild.members.fetch(context.user?.id||context.author.id),
+    context.guild.members.fetch(context.client.user.id)
+  ]);
+  const actorPermissions=actionChannel?.permissionsFor?.(actorMember)||actorMember.permissions;
+  const botPermissions=actionChannel?.permissionsFor?.(botMember)||botMember.permissions;
+  if(!actorPermissions?.has(permission)) {{
+    throw new ScratchCodePermissionError("You need "+label+" permission to use this action.");
+  }}
+  if(!botPermissions?.has(permission)) {{
+    throw new ScratchCodePermissionError("The bot needs "+label+" permission to perform this action.");
+  }}
+}}
+async function requireBotChannelPermission(context, permission, label) {{
+  if(!context.guild) return;
+  const botMember=await context.guild.members.fetch(context.client.user.id);
+  const permissions=context.channel?.permissionsFor?.(botMember)||botMember.permissions;
+  if(!permissions?.has(permission)) {{
+    throw new ScratchCodePermissionError("The bot needs "+label+" permission in this channel.");
+  }}
+}}
+
 const client = new Client({{intents:[{",".join(intents)}]}});
 const messageHandlers = new Map([
 {"".join(message_code)}]);
@@ -764,6 +875,8 @@ const slashHandlers = new Map([
 {"".join(slash_code)}]);
 const slashCommands = [
 {"".join(slash_data)}];
+const lastBotReplies = new Map();
+const lastPinnedBotReplies = new Map();
 const spriteAssets = new Map([
 {"".join(sprite_data)}]);
 function makeSpriteAttachment(name) {{
@@ -795,6 +908,74 @@ def _discord_action_lines(actions, sprite_assets):
             )
         elif action["kind"] == "edit":
             lines.append(f"    await editMessage({_json(action['text'])});\n")
+        elif action["kind"] == "delete_reply":
+            lines.append("    await requireGuildPermission(context,PermissionFlagsBits.ManageMessages,'Manage Messages');\n")
+            lines.append("    {\n      const targetMessage=sentMessage||lastBotReplies.get(context.channelId);\n")
+            lines.append("      if(!targetMessage)throw new Error('No bot reply is available to delete in this channel');\n")
+            lines.append("      await targetMessage.delete();\n")
+            lines.append("      if(lastBotReplies.get(context.channelId)===targetMessage)lastBotReplies.delete(context.channelId);\n")
+            lines.append("      if(lastPinnedBotReplies.get(context.channelId)===targetMessage)lastPinnedBotReplies.delete(context.channelId);\n")
+            lines.append("      sentMessage=null;\n    }\n")
+        elif action["kind"] == "delete_trigger":
+            lines.append("    await requireGuildPermission(context,PermissionFlagsBits.ManageMessages,'Manage Messages');\n")
+            lines.append("    await message.delete();\n")
+        elif action["kind"] == "pin_reply":
+            lines.append("    await requireGuildPermission(context,PermissionFlagsBits.PinMessages,'Pin Messages');\n")
+            lines.append("    {\n      const targetMessage=sentMessage||lastBotReplies.get(context.channelId);\n")
+            lines.append("      if(!targetMessage)throw new Error('No bot reply is available to pin in this channel');\n")
+            lines.append("      await targetMessage.pin();\n")
+            lines.append("      lastPinnedBotReplies.set(context.channelId,targetMessage);\n    }\n")
+        elif action["kind"] == "unpin_reply":
+            lines.append("    await requireGuildPermission(context,PermissionFlagsBits.PinMessages,'Pin Messages');\n")
+            lines.append("    {\n      const targetMessage=lastPinnedBotReplies.get(context.channelId);\n")
+            lines.append("      if(!targetMessage)throw new Error('No bot reply pinned by this process is available in this channel');\n")
+            lines.append("      await targetMessage.unpin();\n")
+            lines.append("      lastPinnedBotReplies.delete(context.channelId);\n    }\n")
+        elif action["kind"] == "create_channel":
+            lines.append("    await requireGuildPermission(context,PermissionFlagsBits.ManageChannels,'Manage Channels');\n")
+            lines.append(f"    await context.guild.channels.create({{name:{_json(action['name'])}}});\n")
+        elif action["kind"] == "delete_channel":
+            lines.append("    if(!context.guild)throw new ScratchCodePermissionError('Manage Channels is only available in a server');\n")
+            lines.append("    {\n      const channels=await context.guild.channels.fetch();\n")
+            lines.append(
+                f"      const matches=[...channels.values()].filter(channel=>channel?.type===ChannelType.GuildText&&channel.name==={_json(action['name'])});\n"
+            )
+            lines.append(
+                f"      if(matches.length!==1)throw new Error({_json('Expected exactly one text channel named ' + action['name'])});\n"
+            )
+            lines.append("      await requireGuildPermission(context,PermissionFlagsBits.ManageChannels,'Manage Channels',matches[0]);\n")
+            lines.append("      await matches[0].delete();\n    }\n")
+        elif action["kind"] in ("rename_channel", "set_topic"):
+            lines.append("    await requireGuildPermission(context,PermissionFlagsBits.ManageChannels,'Manage Channels');\n")
+            lines.append(
+                "    if(!context.channel||context.channel.type!==ChannelType.GuildText)"
+                "throw new Error('This action requires a server text channel');\n"
+            )
+            if action["kind"] == "rename_channel":
+                lines.append(f"    await context.channel.setName({_json(action['name'])});\n")
+            else:
+                lines.append(f"    await context.channel.setTopic({_json(action['topic'])});\n")
+        elif action["kind"] in ("timeout_member", "kick_member", "ban_member"):
+            permissions = {
+                "timeout_member": ("ModerateMembers", "Moderate Members"),
+                "kick_member": ("KickMembers", "Kick Members"),
+                "ban_member": ("BanMembers", "Ban Members"),
+            }
+            permission, label = permissions[action["kind"]]
+            lines.append(
+                f"    await requireGuildPermission(context,PermissionFlagsBits.{permission},{_json(label)});\n"
+            )
+            lines.append('    const selectedMember=interaction.options.getMember("member");\n')
+            lines.append("    if(!selectedMember)throw new Error('The selected member is not in this server');\n")
+            if action["kind"] == "timeout_member":
+                duration = action["seconds"] * 1000
+                lines.append(
+                    f"    await selectedMember.timeout({duration},'ScratchCode moderation command');\n"
+                )
+            elif action["kind"] == "kick_member":
+                lines.append("    await selectedMember.kick('ScratchCode moderation command');\n")
+            else:
+                lines.append("    await selectedMember.ban({reason:'ScratchCode moderation command'});\n")
         elif action["kind"] == "embed":
             spec = action["spec"]
             lines.append("    {\n      const embed=new EmbedBuilder();\n")

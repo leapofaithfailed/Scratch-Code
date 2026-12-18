@@ -192,6 +192,11 @@ def _parse_header(text, line, opens):
         (r"switch_backdrop\s+(?P<expr>.+)", "switch_backdrop"),
         (r"broadcast\s+(?P<expr>.+)", "broadcast"),
         (r"play_sound\s+(?P<expr>.+)", "play_sound"),
+        (r"create_channel\s+(?P<expr>.+)", "bot_create_channel"),
+        (r"delete_channel\s+(?P<expr>.+)", "bot_delete_channel"),
+        (r"rename_channel\s+(?P<expr>.+)", "bot_rename_channel"),
+        (r"set_topic\s+(?P<expr>.+)", "bot_set_topic"),
+        (r"timeout_member\s+(?P<seconds>\d+)", "bot_timeout_member"),
         (r"add\s+(?P<expr>.+)\s+to\s+(?P<name>[A-Za-z_]\w*)", "list_add"),
         (r"clear\s+(?P<name>[A-Za-z_]\w*)", "list_delete_all"),
         (r"go_to\s+(?P<x>.+?)\s*,\s*(?P<y>.+)", "go_to"),
@@ -203,6 +208,9 @@ def _parse_header(text, line, opens):
         "show": "show", "hide": "hide", "next_costume": "next_costume",
         "stop": "stop", "pen_down": "pen_down", "pen_up": "pen_up",
         "clear": "pen_clear", "delete_clone": "delete_clone",
+        "delete_reply": "bot_delete_reply", "delete_trigger": "bot_delete_trigger",
+        "pin_reply": "bot_pin_reply", "unpin_reply": "bot_unpin_reply",
+        "kick_member": "bot_kick_member", "ban_member": "bot_ban_member",
     }
     if text.lower() in simple:
         return {"kind": simple[text.lower()], "line": line}
