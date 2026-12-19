@@ -958,6 +958,23 @@ slash "ping" description "Replies with a mascot embed" {
   reply_sprite "Mascot"
   edit "The mascot image was sent."
 }
+
+command "help" {
+  reply "Choose an option:"
+  button "rules" label "Rules" style "primary"
+  select "topic" {
+    option "Rules" value "rules"
+    option "Roles" value "roles"
+  }
+}
+
+on button "rules" {
+  reply "Please read the server rules."
+}
+
+on select "topic" {
+  reply "You selected {selection}."
+}
 ```
 
 `on message` matches the entire message text exactly. `slash` defines a
@@ -978,6 +995,10 @@ Handler syntax at a glance:
 | `reply_no_mention "Hello!"` | Replies without notifying mentioned users |
 | `reply_sprite "Mascot"` | Attaches a declared PNG sprite |
 | `embed { ... }` | Sends a Discord embed |
+| `button "rules" label "Rules" style "primary"` | Adds a button to the handler's response |
+| `select "topic" { ... }` | Adds a string select menu to the handler's response |
+| `on button "rules" { ... }` | Handles clicks on the matching button |
+| `on select "topic" { ... }` | Handles a selection from the matching menu |
 | `edit "Updated text"` | Edits the most recent response from that handler |
 | `delete_reply` | Deletes the latest bot reply in the current channel |
 | `delete_trigger` | Deletes the message that triggered an `on message` handler |
@@ -1248,8 +1269,8 @@ be combined with a moderation action in the same slash command.
 
 ### Built-in text placeholders
 
-Use these placeholders inside `reply`, `reply_no_mention`, `edit`, and `dm`
-text:
+Use these placeholders inside `reply`, `reply_no_mention`, `edit`, `dm`, and
+embed text fields:
 
 | Placeholder | Value |
 | --- | --- |
@@ -1268,6 +1289,8 @@ text:
 Prefix commands also support `{prefix}`, `{command}`, `{args}`, `{raw_args}`,
 `{arg_count}`, and numbered `{arg1}`, `{arg2}`, etc. `{args}` joins parsed
 arguments with spaces; `{raw_args}` preserves the original argument text.
+Select-menu handlers also support `{selection}` for the first selected value
+and `{selection_values}` for all selected values joined with commas.
 
 For example, `{user}` is the staff member invoking a role slash command, while
 `{member}` is the person selected in its `member` option. On message,
@@ -1279,11 +1302,15 @@ Create an embed with an `embed` block:
 ```text
 embed {
   title "Welcome"
-  description "A longer message."
+  description "Welcome to {server}, {user}."
   color "#5865F2"
   author "ScratchCode"
-  field "Status" "Ready"
-  footer "Have fun!"
+  author_icon "https://example.com/author.png"
+  field "Status" "Ready" inline
+  field "Members" "{member_count}" inline
+  footer "Requested by {user}"
+  footer_icon "https://example.com/footer.png"
+  timestamp
   url "https://example.com"
   image "Mascot"
   thumbnail "Mascot"
@@ -1291,11 +1318,58 @@ embed {
 ```
 
 Supported embed properties are `title`, `description`, `color` (six-digit hex),
-`author`, `field "name" "value"`, `footer`, `url`, `image`, and `thumbnail`.
-Embeds need a title, description, or at least one field. `image` and
-`thumbnail` refer to sprite declarations. Sprite files used by Discord must be
-PNG; they are embedded into the generated JavaScript, so the bot does not need
-the `.png` files at runtime.
+`author`, `author_icon`, `field "name" "value" [inline]`, `footer`,
+`footer_icon`, `timestamp`, `url`, `image`, and `thumbnail`. Embed text such
+as titles, descriptions, author/footer text, field names, and values expands
+the normal user, server, and channel placeholders when the handler runs.
+Icon properties must be HTTP(S) URLs and require their matching `author` or
+`footer` text. `timestamp` uses the time the handler runs. Embeds need a title,
+description, or at least one field. `image` and `thumbnail` refer to sprite
+declarations. Sprite files used by Discord must be PNG; they are embedded into
+the generated JavaScript, so the bot does not need the `.png` files at runtime.
+
+### Buttons and select menus
+
+Declare buttons and select menus inside a message, prefix, slash, or reaction
+handler. The controls are attached to that handler's response. Each custom ID
+must have one matching `on button` or `on select` handler:
+
+```text
+prefix "!"
+
+command "help" {
+  reply "Choose what you need:"
+  button "rules" label "Read the rules" style "primary"
+  button "roles" label "Role information" style "secondary"
+  select "help-topic" {
+    option "Rules" value "rules"
+    option "Roles" value "roles"
+    option "Contact staff" value "staff"
+  }
+}
+
+on button "rules" {
+  reply "Please read #server-rules."
+}
+
+on button "roles" {
+  reply "Ask in #role-help for role information."
+}
+
+on select "help-topic" {
+  reply "You selected {selection}."
+}
+```
+
+Button styles are `primary`, `secondary`, `success`, and `danger`. Select menus
+accept 1-25 `option "Label" value "value"` entries. Each response can contain
+at most five buttons and select menus combined. Component IDs must be unique
+across the bot, and option values must be unique within their menu. Every
+component ID needs a matching interaction handler; each button/select handler
+must send a reply, embed, or sprite response so Discord receives an
+acknowledgment. A select interaction exposes its chosen values through
+`{selection}` and `{selection_values}`. The bot must have **Send Messages**
+permission to post a response.
 
 Compile and prepare the runtime:
 

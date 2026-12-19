@@ -10,6 +10,45 @@ command "greet" aliases "hi" {
   dm "Thanks for trying the ScratchCode example bot."
 }
 
+command "server" aliases "si, serverinfo" {
+  embed {
+    title "Server Info!"
+    description "Details for {server}."
+    color "#00008B"
+    field "Server ID" "{server_id}" inline
+    field "Members" "{member_count}" inline
+    footer "Server Info"
+    timestamp
+  }
+}
+
+command "membercount" aliases "mc" {
+  embed {
+    title "Member Count"
+    description "{server} has {member_count} members."
+    color "#00008B"
+    field "Members" "{member_count}" inline
+    footer "Requested by {user}"
+  }
+}
+
+command "help" {
+  reply "Choose an option:"
+  button "rules" label "Rules" style "primary"
+  select "topic" {
+    option "Rules" value "rules"
+    option "Roles" value "roles"
+  }
+}
+
+on button "rules" {
+  reply "Please read the server rules."
+}
+
+on select "topic" {
+  reply "You selected {selection}."
+}
+
 on message "!hello" {
   reply "Hello from ScratchCode!"
   edit "This greeting was edited by the bot."

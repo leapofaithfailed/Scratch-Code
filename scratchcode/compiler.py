@@ -67,7 +67,10 @@ def _parse_source(source):
         node = _parse_header(text, line_number, opens)
         append(node)
         if opens:
-            if node["kind"] in ("sprite", "event", "if", "repeat", "forever", "repeat_until", "embed"):
+            if node["kind"] in (
+                "sprite", "event", "if", "repeat", "forever", "repeat_until",
+                "embed", "bot_select",
+            ):
                 node.setdefault("body", [])
                 stack.append(("body", node["body"], node))
             else:
@@ -159,6 +162,21 @@ def _parse_header(text, line, opens):
         return node
     if opens and (node := match(r"embed", "embed")):
         return node
+    if opens and (node := match(
+        r'select\s+(?P<value>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')',
+        "bot_select",
+    )):
+        node["value"] = _literal_text(node["value"], line)
+        return node
+    if opens and (node := match(
+        r'on\s+(?P<component>button|select)\s+(?P<value>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')',
+        "event",
+    )):
+        node.update(
+            event="button_interaction" if node["component"].lower() == "button" else "select_interaction",
+            value=_literal_text(node["value"], line),
+        )
+        return node
     if opens and (node := match(r"if\s+(?P<expr>.+)", "if")):
         return node
     if opens and (node := match(r"repeat\s+(?P<expr>.+)", "repeat")):
@@ -187,17 +205,38 @@ def _parse_header(text, line, opens):
     if node := match(r"edit\s+(?P<expr>.+)", "bot_edit"):
         return node
     if node := match(
-        r'(?P<field>title|description|color|colour|footer|author|url|image|thumbnail)\s+(?P<expr>.+)',
+        r'(?P<field>title|description|color|colour|footer|footer_icon|author|author_icon|url|image|thumbnail)\s+(?P<expr>.+)',
         "embed_field",
     ):
         node["field"] = node["field"].lower()
         return node
     if node := match(
-        r'field\s+(?P<name>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')\s+(?P<expr>.+)',
+        r'field\s+(?P<name>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')'
+        r'\s+(?P<expr>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')'
+        r'(?:\s+(?P<inline>inline))?',
         "embed_field",
     ):
         node["field"] = "field"
         node["name"] = _literal_text(node["name"], line)
+        node["inline"] = bool(node.get("inline"))
+        return node
+    if node := match(
+        r'button\s+(?P<value>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')'
+        r'\s+label\s+(?P<label>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')'
+        r'(?:\s+style\s+(?P<style>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\'))?',
+        "bot_button",
+    ):
+        node["value"] = _literal_text(node["value"], line)
+        node["label"] = _literal_text(node["label"], line)
+        node["style"] = _literal_text(node["style"], line) if node.get("style") else "primary"
+        return node
+    if node := match(
+        r'option\s+(?P<label>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')'
+        r'\s+value\s+(?P<value>"(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')',
+        "bot_select_option",
+    ):
+        node["label"] = _literal_text(node["label"], line)
+        node["value"] = _literal_text(node["value"], line)
         return node
     for pattern, kind in (
         (r"say\s+(?P<expr>.+)\s+for\s+(?P<duration>.+)", "say_for"),
@@ -243,6 +282,8 @@ def _parse_header(text, line, opens):
         "pin_reply": "bot_pin_reply", "unpin_reply": "bot_unpin_reply",
         "kick_member": "bot_kick_member", "ban_member": "bot_ban_member",
     }
+    if text.lower() == "timestamp":
+        return {"kind": "embed_timestamp", "line": line}
     if text.lower() in simple:
         return {"kind": simple[text.lower()], "line": line}
     if text.lower().startswith("delete ") and text.lower().endswith(" from"):

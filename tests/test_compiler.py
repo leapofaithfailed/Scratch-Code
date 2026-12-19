@@ -388,6 +388,177 @@ module.exports={AttachmentBuilder:class{},ChannelType:{GuildText:0},Client,
         self.assertIn("ROLE_ADD:Verified", result.stdout)
         self.assertIn("ROLE_REMOVE:Muted", result.stdout)
 
+    def test_discord_embeds_support_dynamic_fields_icons_inline_and_timestamp(self):
+        source = (
+            'bot "Embed Bot"\n'
+            'prefix "!"\n'
+            'command "server" aliases "si, serverinfo" {\n'
+            '  embed {\n'
+            '    title "Server Info!"\n'
+            '    description "Details for {server}."\n'
+            '    color "#00008B"\n'
+            '    author "Server {server}"\n'
+            '    author_icon "https://example.com/author.png"\n'
+            '    field "Server ID" "{server_id}" inline\n'
+            '    field "Members" "{member_count}" inline\n'
+            '    footer "Requested by {user}"\n'
+            '    footer_icon "https://example.com/footer.png"\n'
+            '    timestamp\n'
+            '  }\n'
+            '}\n'
+            'command "membercount" aliases "mc" {\n'
+            '  embed {\n'
+            '    title "Member Count"\n'
+            '    description "{server} has {member_count} members."\n'
+            '    field "Members" "{member_count}" inline\n'
+            '  }\n'
+            '}\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "embeds.sc"
+            output_path = Path(directory) / "embeds.js"
+            source_path.write_text(source, encoding="utf-8")
+            compile_file(source_path, output_path, target="discord")
+            generated = output_path.read_text(encoding="utf-8")
+            if shutil.which("node"):
+                subprocess.run(["node", "--check", str(output_path)], check=True)
+
+        for expected in (
+            'embed.setTitle(renderText("Server Info!",context,user))',
+            'embed.setDescription(renderText("Details for {server}.",context,user))',
+            'name:renderText("Server ID",context,user),value:renderText("{server_id}",context,user),inline:true',
+            'embed.setAuthor({name:renderText("Server {server}",context,user),iconURL:renderText("https://example.com/author.png",context,user)})',
+            'embed.setFooter({text:renderText("Requested by {user}",context,user),iconURL:renderText("https://example.com/footer.png",context,user)})',
+            "embed.setTimestamp()",
+            'embed.setDescription(renderText("{server} has {member_count} members.",context,user))',
+        ):
+            self.assertIn(expected, generated)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for component runtime test")
+    def test_discord_buttons_and_select_menus_dispatch_interactions(self):
+        source = (
+            'bot "Components Bot"\n'
+            'prefix "!"\n'
+            'command "panel" {\n'
+            '  reply "Choose an option:"\n'
+            '  button "rules" label "Rules" style "success"\n'
+            '  select "topic" {\n'
+            '    option "Rules" value "rules"\n'
+            '    option "Roles" value "roles"\n'
+            '  }\n'
+            '}\n'
+            'on button "rules" {\n'
+            '  reply "Button clicked by {user}."\n'
+            '}\n'
+            'on select "topic" {\n'
+            '  reply "Selected {selection} ({selection_values})."\n'
+            '}\n'
+        )
+        discord_stub = r'''
+const Events={ClientReady:"ready",MessageCreate:"messageCreate",InteractionCreate:"interactionCreate"};
+const GatewayIntentBits={Guilds:1,GuildMessages:2,MessageContent:4};
+const PermissionFlagsBits={SendMessages:1,AttachFiles:2,EmbedLinks:4};
+const ButtonStyle={Primary:1,Secondary:2,Success:3,Danger:4};
+class ActionRowBuilder{constructor(){this.components=[];}addComponents(...items){this.components.push(...items);return this;}}
+class ButtonBuilder{
+  setCustomId(value){this.customId=value;return this;}
+  setLabel(value){this.label=value;return this;}
+  setStyle(value){this.style=value;return this;}
+}
+class StringSelectMenuBuilder{
+  setCustomId(value){this.customId=value;return this;}
+  addOptions(...items){this.options=(this.options||[]).concat(items);return this;}
+}
+class StringSelectMenuOptionBuilder{
+  setLabel(value){this.label=value;return this;}
+  setValue(value){this.value=value;return this;}
+}
+class Client{
+  constructor(){this.handlers={};this.user={id:"bot",tag:"Bot"};}
+  on(name,callback){(this.handlers[name]??=[]).push(callback);}
+  once(name,callback){(this.handlers[name]??=[]).push(callback);}
+  login(token){
+    if(token!=="fake-token")throw new Error("Missing token");
+    const permissions={has:()=>true};
+    const author={id:"user",username:"Tester",globalName:"Tester",bot:false};
+    const guild={id:"guild",name:"Test Server",memberCount:1,
+      members:{cache:new Map(),fetch:async()=>({permissions})}};
+    const channel={id:"channel",name:"general",permissionsFor:()=>permissions};
+    const message={content:"!panel",author,guild,channel,channelId:"channel",client:this,
+      reply:async payload=>{console.log("POST:"+JSON.stringify(payload));return {edit:async()=>({})};}};
+    const makeInteraction=(kind,id,values=[])=>({
+      customId:id,values,user:author,guild,channel,channelId:"channel",client:this,
+      replied:false,deferred:false,
+      isChatInputCommand:()=>false,isButton:()=>kind==="button",
+      isStringSelectMenu:()=>kind==="select",
+      reply:async payload=>{console.log("INTERACTION:"+payload);},
+      fetchReply:async()=>({edit:async()=>({})}),
+      followUp:async payload=>console.log("FOLLOWUP:"+payload)
+    });
+    setImmediate(async()=>{
+      for(const callback of this.handlers[Events.ClientReady]||[])
+        await callback({user:this.user,application:{id:"app"}});
+      for(const callback of this.handlers[Events.MessageCreate]||[])await callback(message);
+      for(const interaction of [makeInteraction("button","rules"),makeInteraction("select","topic",["roles","rules"])])
+        for(const callback of this.handlers[Events.InteractionCreate]||[])await callback(interaction);
+    });
+    return Promise.resolve();
+  }
+}
+module.exports={ActionRowBuilder,AttachmentBuilder:class{},ButtonBuilder,ButtonStyle,
+  ChannelType:{GuildText:0},Client,EmbedBuilder:class{},Events,GatewayIntentBits,
+  PermissionFlagsBits,Partials:{},REST:class{},Routes:{},
+  SlashCommandBuilder:class{},StringSelectMenuBuilder,StringSelectMenuOptionBuilder};
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "node_modules" / "discord.js"
+            package.mkdir(parents=True)
+            (package / "index.js").write_text(discord_stub, encoding="utf-8")
+            (root / "env.token").write_text("DISCORD_TOKEN=fake-token\n", encoding="utf-8")
+            source_path = root / "components.sc"
+            output_path = root / "components.js"
+            source_path.write_text(source, encoding="utf-8")
+            compile_file(source_path, output_path, target="discord")
+            result = subprocess.run(
+                ["node", str(output_path)],
+                cwd=root,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('"content":"Choose an option:"', result.stdout)
+        self.assertIn('"customId":"rules","label":"Rules","style":3', result.stdout)
+        self.assertIn('"customId":"topic","options"', result.stdout)
+        self.assertIn("INTERACTION:Button clicked by Tester.", result.stdout)
+        self.assertIn("INTERACTION:Selected roles (roles, rules).", result.stdout)
+
+    def test_discord_component_ids_need_matching_handlers(self):
+        invalid_sources = (
+            'bot "Test"\nprefix "!"\ncommand "panel" {\n'
+            '  reply "Click."\n  button "ok" label "Okay"\n}\n',
+            'bot "Test"\nprefix "!"\ncommand "panel" {\n'
+            '  reply "Choose."\n  select "topic" {\n'
+            '    option "One" value "one"\n  }\n}\n'
+            'on button "topic" {\n  reply "Wrong component type."\n}\n',
+            'bot "Test"\nprefix "!"\ncommand "panel" {\n'
+            '  reply "Choose."\n  select "topic" {\n  }\n}\n'
+            'on select "topic" {\n  reply "No options."\n}\n',
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "invalid_components.sc"
+            for source in invalid_sources:
+                source_path.write_text(source, encoding="utf-8")
+                with self.assertRaises(CompileError):
+                    compile_file(
+                        source_path,
+                        Path(directory) / "invalid_components.js",
+                        target="discord",
+                    )
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for token-only slash test")
     def test_discord_slash_registration_needs_only_the_bot_token(self):
         source = (

@@ -490,6 +490,11 @@ def _discord_embed(node, sprite_assets):
     values = {}
     fields = []
     for item in node.get("body", []):
+        if item["kind"] == "embed_timestamp":
+            if values.get("timestamp"):
+                raise CompileError(f"line {item['line']}: duplicate embed field 'timestamp'")
+            values["timestamp"] = True
+            continue
         if item["kind"] != "embed_field":
             raise CompileError(f"line {item['line']}: embeds can contain only embed fields")
         key = "color" if item["field"] == "colour" else item["field"]
@@ -498,19 +503,25 @@ def _discord_embed(node, sprite_assets):
             value = _literal_text(item["expr"], item["line"])
             if not name or len(name) > 256 or not value or len(value) > 1024:
                 raise CompileError(f"line {item['line']}: embed field names/values must be 1-256/1-1024 characters")
-            fields.append({"name": name, "value": value})
+            fields.append({"name": name, "value": value, "inline": item.get("inline", False)})
             continue
         if key in values:
             raise CompileError(f"line {item['line']}: duplicate embed field '{key}'")
         values[key] = _literal_text(item["expr"], item["line"])
-        limits = {"title": 256, "description": 4096, "footer": 2048, "author": 256, "url": 2048}
+        limits = {
+            "title": 256, "description": 4096, "footer": 2048, "author": 256,
+            "url": 2048, "footer_icon": 2048, "author_icon": 2048,
+        }
         if key in limits and len(values[key]) > limits[key]:
             raise CompileError(f"line {item['line']}: embed {key} exceeds {limits[key]} characters")
     if not values.get("title") and not values.get("description") and not fields:
         raise CompileError(f"line {node['line']}: embed needs a title, description, or at least one field")
     if len(fields) > 25:
         raise CompileError(f"line {node['line']}: Discord embeds support at most 25 fields")
-    total = sum(len(value) for key, value in values.items() if key not in ("image", "thumbnail", "color"))
+    total = sum(
+        len(value) for key, value in values.items()
+        if key not in ("image", "thumbnail", "color", "timestamp", "footer_icon", "author_icon", "url")
+    )
     total += sum(len(field["name"]) + len(field["value"]) for field in fields)
     if total > 6000:
         raise CompileError(f"line {node['line']}: embed text exceeds Discord's 6000-character limit")
@@ -522,8 +533,13 @@ def _discord_embed(node, sprite_assets):
     for key in ("image", "thumbnail"):
         if key in values and values[key] not in sprite_assets:
             raise CompileError(f"line {node['line']}: embed {key} sprite '{values[key]}' is not declared")
-    if "url" in values and not re.match(r"^https?://", values["url"], re.IGNORECASE):
-        raise CompileError(f"line {node['line']}: embed URL must start with http:// or https://")
+    for key in ("url", "footer_icon", "author_icon"):
+        if key in values and not re.match(r"^https?://", values[key], re.IGNORECASE):
+            raise CompileError(f"line {node['line']}: embed {key} must start with http:// or https://")
+    if "footer_icon" in values and not values.get("footer"):
+        raise CompileError(f"line {node['line']}: footer_icon requires a footer")
+    if "author_icon" in values and not values.get("author"):
+        raise CompileError(f"line {node['line']}: author_icon requires an author")
     values["fields"] = fields
     return values
 
@@ -584,14 +600,19 @@ def compile_discord(source, asset_base):
     slash_handlers = []
     reaction_handlers = []
     member_join_handlers = []
+    button_handlers = []
+    select_handlers = []
     seen_messages = set()
     seen_prefix_commands = set()
     seen_slash = set()
     seen_reactions = set()
     seen_member_join_channels = set()
+    seen_component_handlers = set()
+    component_definitions = {}
     for handler in handlers:
         if handler["event"] not in (
-            "bot_message", "bot_prefix_command", "slash", "reaction", "member_join"
+            "bot_message", "bot_prefix_command", "slash", "reaction", "member_join",
+            "button_interaction", "select_interaction",
         ):
             raise CompileError(
                 f"line {handler['line']}: unsupported Discord handler event '{handler['event']}'"
@@ -603,6 +624,8 @@ def compile_discord(source, asset_base):
             "slash": (slash_handlers, seen_slash),
             "reaction": (reaction_handlers, seen_reactions),
             "member_join": (member_join_handlers, seen_member_join_channels),
+            "button_interaction": (button_handlers, seen_component_handlers),
+            "select_interaction": (select_handlers, seen_component_handlers),
         }
         target, seen = targets[handler["event"]]
         command_names = [trigger, *handler.get("aliases", [])]
@@ -639,6 +662,9 @@ def compile_discord(source, asset_base):
             description = handler.get("description", "")
             if not description or len(description) > 100:
                 raise CompileError(f"line {handler['line']}: slash descriptions must be 1-100 characters")
+        if handler["event"] in ("button_interaction", "select_interaction"):
+            if not trigger or len(trigger) > 100:
+                raise CompileError(f"line {handler['line']}: component IDs must be 1-100 characters")
         actions = []
         sent = False
         member_action_seen = False
@@ -680,6 +706,65 @@ def compile_discord(source, asset_base):
             elif kind == "embed":
                 actions.append({"kind": "embed", "spec": _discord_embed(statement, sprite_assets)})
                 sent = True
+            elif kind == "bot_button":
+                if handler["event"] not in ("bot_message", "bot_prefix_command", "slash", "reaction"):
+                    raise CompileError(
+                        f"line {statement['line']}: buttons can only be attached to a message, prefix, slash, or reaction response"
+                    )
+                component_id = statement["value"]
+                label = statement["label"]
+                style = statement["style"].lower()
+                styles = {
+                    "primary": "Primary", "secondary": "Secondary",
+                    "success": "Success", "danger": "Danger",
+                }
+                if not component_id or len(component_id) > 100:
+                    raise CompileError(f"line {statement['line']}: button IDs must be 1-100 characters")
+                if not label or len(label) > 80:
+                    raise CompileError(f"line {statement['line']}: button labels must be 1-80 characters")
+                if style not in styles:
+                    raise CompileError(
+                        f"line {statement['line']}: button style must be primary, secondary, success, or danger"
+                    )
+                if component_id in component_definitions:
+                    raise CompileError(f"line {statement['line']}: duplicate component ID '{component_id}'")
+                component_definitions[component_id] = "button_interaction"
+                actions.append({
+                    "kind": "button", "id": component_id, "label": label,
+                    "style": styles[style],
+                })
+            elif kind == "bot_select":
+                if handler["event"] not in ("bot_message", "bot_prefix_command", "slash", "reaction"):
+                    raise CompileError(
+                        f"line {statement['line']}: select menus can only be attached to a message, prefix, slash, or reaction response"
+                    )
+                component_id = statement["value"]
+                if not component_id or len(component_id) > 100:
+                    raise CompileError(f"line {statement['line']}: select menu IDs must be 1-100 characters")
+                if component_id in component_definitions:
+                    raise CompileError(f"line {statement['line']}: duplicate component ID '{component_id}'")
+                options = []
+                option_values = set()
+                for option in statement.get("body", []):
+                    if option["kind"] != "bot_select_option":
+                        raise CompileError(
+                            f"line {option['line']}: select menus can contain only option statements"
+                        )
+                    label, value = option["label"], option["value"]
+                    if not label or len(label) > 100 or not value or len(value) > 100:
+                        raise CompileError(
+                            f"line {option['line']}: select labels and values must be 1-100 characters"
+                        )
+                    if value in option_values:
+                        raise CompileError(f"line {option['line']}: duplicate select value '{value}'")
+                    option_values.add(value)
+                    options.append({"label": label, "value": value})
+                if not 1 <= len(options) <= 25:
+                    raise CompileError(
+                        f"line {statement['line']}: select menus need 1-25 options"
+                    )
+                component_definitions[component_id] = "select_interaction"
+                actions.append({"kind": "select", "id": component_id, "options": options})
             elif kind == "bot_edit":
                 if not sent:
                     raise CompileError(f"line {statement['line']}: use `edit` after a reply, embed, or sprite response")
@@ -795,9 +880,41 @@ def compile_discord(source, asset_base):
                     )
         if not actions:
             raise CompileError(f"line {handler['line']}: add a Discord response or action")
-        if handler["event"] == "slash" and not sent:
-            raise CompileError(f"line {handler['line']}: slash commands need a reply, sprite, or embed response")
+        component_count = sum(action["kind"] in ("button", "select") for action in actions)
+        if component_count > 5:
+            raise CompileError(
+                f"line {handler['line']}: a response can contain at most 5 buttons and select menus"
+            )
+        if component_count and not sent:
+            raise CompileError(f"line {handler['line']}: buttons and select menus need a reply, embed, or sprite response")
+        if handler["event"] in ("slash", "button_interaction", "select_interaction") and not sent:
+            label = "slash commands" if handler["event"] == "slash" else "component handlers"
+            raise CompileError(
+                f"line {handler['line']}: {label} need a reply, sprite, or embed response"
+            )
         target.append((handler, actions))
+
+    interaction_handlers = {
+        "button_interaction": button_handlers,
+        "select_interaction": select_handlers,
+    }
+    for interaction_type, configured_handlers in interaction_handlers.items():
+        for handler, _actions in configured_handlers:
+            declared_type = component_definitions.get(handler["value"])
+            if declared_type != interaction_type:
+                raise CompileError(
+                    f"line {handler['line']}: no matching {interaction_type.replace('_interaction', '')} component declared for ID '{handler['value']}'"
+                )
+    declared_handlers = {
+        handler["value"]: handler["event"]
+        for handler in handlers
+        if handler["event"] in ("button_interaction", "select_interaction")
+    }
+    for component_id, component_type in component_definitions.items():
+        if declared_handlers.get(component_id) != component_type:
+            raise CompileError(
+                f"no matching {component_type.replace('_interaction', '')} handler declared for component ID '{component_id}'"
+            )
 
     message_code = []
     for handler, actions in message_handlers:
@@ -805,8 +922,10 @@ def compile_discord(source, asset_base):
         message_code.append("    const context=message;\n")
         message_code.append("    const user=message.author;\n")
         message_code.append("    let sentMessage=null;\n")
+        message_code.extend(_discord_component_lines(actions))
         message_code.append(
             "    const sendMessage=async payload=>{"
+            "if(handlerComponents.length)payload={...(typeof payload==='string'?{content:payload}:payload),components:handlerComponents};"
             "await requireBotChannelPermission(context,PermissionFlagsBits.SendMessages,'Send Messages');"
             "if(payload.files)await requireBotChannelPermission(context,PermissionFlagsBits.AttachFiles,'Attach Files');"
             "if(payload.embeds)await requireBotChannelPermission(context,PermissionFlagsBits.EmbedLinks,'Embed Links');"
@@ -827,8 +946,10 @@ def compile_discord(source, asset_base):
             prefix_code.append("    context.prefixArgs=parsed.args;\n")
             prefix_code.append("    context.prefixRawArgs=parsed.rawArgs;\n")
             prefix_code.append("    let sentMessage=null;\n")
+            prefix_code.extend(_discord_component_lines(actions))
             prefix_code.append(
                 "    const sendMessage=async payload=>{"
+                "if(handlerComponents.length)payload={...(typeof payload==='string'?{content:payload}:payload),components:handlerComponents};"
                 "await requireBotChannelPermission(context,PermissionFlagsBits.SendMessages,'Send Messages');"
                 "if(payload.files)await requireBotChannelPermission(context,PermissionFlagsBits.AttachFiles,'Attach Files');"
                 "if(payload.embeds)await requireBotChannelPermission(context,PermissionFlagsBits.EmbedLinks,'Embed Links');"
@@ -846,8 +967,10 @@ def compile_discord(source, asset_base):
             "channelId:message.channelId,user,author:user};\n"
         )
         reaction_code.append("    let sentMessage=null;\n")
+        reaction_code.extend(_discord_component_lines(actions))
         reaction_code.append(
             "    const sendMessage=async payload=>{"
+            "if(handlerComponents.length)payload={...(typeof payload==='string'?{content:payload}:payload),components:handlerComponents};"
             "await requireBotChannelPermission(context,PermissionFlagsBits.SendMessages,'Send Messages');"
             "if(payload.files)await requireBotChannelPermission(context,PermissionFlagsBits.AttachFiles,'Attach Files');"
             "if(payload.embeds)await requireBotChannelPermission(context,PermissionFlagsBits.EmbedLinks,'Embed Links');"
@@ -867,8 +990,10 @@ def compile_discord(source, asset_base):
             f"{_json(channel_name)}),client,user,author:user,member}};\n"
         )
         member_join_code.append("    let sentMessage=null;\n")
+        member_join_code.extend(_discord_component_lines(actions))
         member_join_code.append(
             "    const sendMessage=async payload=>{"
+            "if(handlerComponents.length)payload={...(typeof payload==='string'?{content:payload}:payload),components:handlerComponents};"
             "await requireBotChannelPermission(context,PermissionFlagsBits.SendMessages,'Send Messages');"
             "if(payload.files)await requireBotChannelPermission(context,PermissionFlagsBits.AttachFiles,'Attach Files');"
             "if(payload.embeds)await requireBotChannelPermission(context,PermissionFlagsBits.EmbedLinks,'Embed Links');"
@@ -915,8 +1040,10 @@ def compile_discord(source, asset_base):
         slash_code.append("    const context=interaction;\n")
         slash_code.append("    const user=interaction.user;\n")
         slash_code.append("    let sentMessage=null;\n")
+        slash_code.extend(_discord_component_lines(actions))
         slash_code.append(
             "    const sendMessage=async payload=>{"
+            "if(handlerComponents.length)payload={...(typeof payload==='string'?{content:payload}:payload),components:handlerComponents};"
             "await requireBotChannelPermission(context,PermissionFlagsBits.SendMessages,'Send Messages');"
             "if(payload.files)await requireBotChannelPermission(context,PermissionFlagsBits.AttachFiles,'Attach Files');"
             "if(payload.embeds)await requireBotChannelPermission(context,PermissionFlagsBits.EmbedLinks,'Embed Links');"
@@ -928,6 +1055,50 @@ def compile_discord(source, asset_base):
         slash_code.append("    const editMessage=async payload=>{if(!sentMessage)throw new Error('No bot message to edit');sentMessage=await sentMessage.edit(payload);};\n")
         slash_code.extend(_discord_action_lines(actions, sprite_assets))
         slash_code.append("  }],\n")
+
+    button_code = []
+    for handler, actions in button_handlers:
+        button_code.append(f"  [{_json(handler['value'])},async interaction=>{{\n")
+        button_code.append("    const context=interaction;\n")
+        button_code.append("    const user=interaction.user;\n")
+        button_code.append("    let sentMessage=null;\n")
+        button_code.extend(_discord_component_lines(actions))
+        button_code.append(
+            "    const sendMessage=async payload=>{"
+            "if(handlerComponents.length)payload={...(typeof payload==='string'?{content:payload}:payload),components:handlerComponents};"
+            "await requireBotChannelPermission(context,PermissionFlagsBits.SendMessages,'Send Messages');"
+            "if(payload.files)await requireBotChannelPermission(context,PermissionFlagsBits.AttachFiles,'Attach Files');"
+            "if(payload.embeds)await requireBotChannelPermission(context,PermissionFlagsBits.EmbedLinks,'Embed Links');"
+            "if(!interaction.replied&&!interaction.deferred){"
+            "await interaction.reply(payload);sentMessage=await interaction.fetchReply();"
+            "}else{sentMessage=await interaction.followUp(payload);}"
+            "lastBotReplies.set(context.channelId,sentMessage);};\n"
+        )
+        button_code.append("    const editMessage=async payload=>{if(!sentMessage)throw new Error('No bot message to edit');sentMessage=await sentMessage.edit(payload);};\n")
+        button_code.extend(_discord_action_lines(actions, sprite_assets))
+        button_code.append("  }],\n")
+
+    select_code = []
+    for handler, actions in select_handlers:
+        select_code.append(f"  [{_json(handler['value'])},async interaction=>{{\n")
+        select_code.append("    const context=interaction;\n")
+        select_code.append("    const user=interaction.user;\n")
+        select_code.append("    let sentMessage=null;\n")
+        select_code.extend(_discord_component_lines(actions))
+        select_code.append(
+            "    const sendMessage=async payload=>{"
+            "if(handlerComponents.length)payload={...(typeof payload==='string'?{content:payload}:payload),components:handlerComponents};"
+            "await requireBotChannelPermission(context,PermissionFlagsBits.SendMessages,'Send Messages');"
+            "if(payload.files)await requireBotChannelPermission(context,PermissionFlagsBits.AttachFiles,'Attach Files');"
+            "if(payload.embeds)await requireBotChannelPermission(context,PermissionFlagsBits.EmbedLinks,'Embed Links');"
+            "if(!interaction.replied&&!interaction.deferred){"
+            "await interaction.reply(payload);sentMessage=await interaction.fetchReply();"
+            "}else{sentMessage=await interaction.followUp(payload);}"
+            "lastBotReplies.set(context.channelId,sentMessage);};\n"
+        )
+        select_code.append("    const editMessage=async payload=>{if(!sentMessage)throw new Error('No bot message to edit');sentMessage=await sentMessage.edit(payload);};\n")
+        select_code.extend(_discord_action_lines(actions, sprite_assets))
+        select_code.append("  }],\n")
 
     wants_messages = bool(message_handlers or prefix_handlers)
     intents = ["GatewayIntentBits.Guilds"]
@@ -973,14 +1144,17 @@ def compile_discord(source, asset_base):
 '''
     prefix_values = sorted(prefixes, key=len, reverse=True)
     slash_listener = ""
-    if slash_handlers:
+    if slash_handlers or button_handlers or select_handlers:
         slash_listener = '''client.on(Events.InteractionCreate, async interaction => {
-  if (!interaction.isChatInputCommand()) return;
-  const handler = slashHandlers.get(interaction.commandName);
+  let handler;
+  if(interaction.isChatInputCommand()) handler=slashHandlers.get(interaction.commandName);
+  else if(interaction.isButton()) handler=buttonHandlers.get(interaction.customId);
+  else if(interaction.isStringSelectMenu()) handler=selectHandlers.get(interaction.customId);
+  else return;
   if (handler) {
     try { await handler(interaction); }
     catch (error) {
-      console.error("Slash command failed:", error);
+      console.error("Discord interaction failed:", error);
       const content=error instanceof ScratchCodePermissionError?error.message:"Command failed.";
       if (interaction.replied || interaction.deferred) {
         await interaction.followUp({content,ephemeral:true,allowedMentions:{parse:[]}}).catch(console.error);
@@ -1040,8 +1214,9 @@ def compile_discord(source, asset_base):
 const fs = require("node:fs");
 const path = require("node:path");
 const {{
-  AttachmentBuilder, ChannelType, Client, EmbedBuilder, Events, GatewayIntentBits, Partials,
-  PermissionFlagsBits, REST, Routes, SlashCommandBuilder
+  ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client,
+  EmbedBuilder, Events, GatewayIntentBits, Partials, PermissionFlagsBits, REST, Routes,
+  SlashCommandBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder
 }} = require("discord.js");
 
 function loadEnvFile() {{
@@ -1133,9 +1308,11 @@ function renderText(text,context,user) {{
     command:context.prefixCommand||"",
     args:args.join(" "),
     raw_args:context.prefixRawArgs||"",
-    arg_count:String(args.length)
+    arg_count:String(args.length),
+    selection:context.values?.[0]||"",
+    selection_values:context.values?.join(", ")||""
   }};
-  return text.replace(/\\{{(user|user_mention|user_id|member|member_mention|member_id|server|server_id|member_count|channel|channel_id|prefix|command|args|raw_args|arg_count|arg\\d+)\\}}/g,
+  return text.replace(/\\{{(user|user_mention|user_id|member|member_mention|member_id|server|server_id|member_count|channel|channel_id|prefix|command|args|raw_args|arg_count|selection|selection_values|arg\\d+)\\}}/g,
     (_,key)=>{{
       const argument=key.match(/^arg(\\d+)$/);
       return String(argument?args[Number(argument[1])-1]??"":values[key]??"");
@@ -1192,6 +1369,10 @@ const prefixHandlers = new Map([
 {"".join(prefix_code)}]);
 const slashHandlers = new Map([
 {"".join(slash_code)}]);
+const buttonHandlers = new Map([
+{"".join(button_code)}]);
+const selectHandlers = new Map([
+{"".join(select_code)}]);
 const reactionHandlers = new Map([
 {"".join(reaction_code)}]);
 const memberJoinHandlers = new Map([
@@ -1220,9 +1401,39 @@ client.login(token).catch(error => {{
 '''
 
 
+def _discord_component_lines(actions):
+    lines = ["    const handlerComponents=[];\n"]
+    for action in actions:
+        if action["kind"] == "button":
+            lines.append("    {\n      const row=new ActionRowBuilder();\n")
+            lines.append(
+                "      row.addComponents(new ButtonBuilder()"
+                f".setCustomId({_json(action['id'])})"
+                f".setLabel({_json(action['label'])})"
+                f".setStyle(ButtonStyle.{action['style']}));\n"
+            )
+            lines.append("      handlerComponents.push(row);\n    }\n")
+        elif action["kind"] == "select":
+            lines.append("    {\n      const row=new ActionRowBuilder();\n")
+            lines.append(
+                "      const menu=new StringSelectMenuBuilder()"
+                f".setCustomId({_json(action['id'])});\n"
+            )
+            for option in action["options"]:
+                lines.append(
+                    "      menu.addOptions(new StringSelectMenuOptionBuilder()"
+                    f".setLabel({_json(option['label'])})"
+                    f".setValue({_json(option['value'])}));\n"
+                )
+            lines.append("      row.addComponents(menu);\n      handlerComponents.push(row);\n    }\n")
+    return lines
+
+
 def _discord_action_lines(actions, sprite_assets):
     lines = []
     for action in actions:
+        if action["kind"] in ("button", "select"):
+            continue
         if action["kind"] == "reply":
             text = f"renderText({_json(action['text'])},context,user)"
             payload = (
@@ -1351,19 +1562,42 @@ def _discord_action_lines(actions, sprite_assets):
             spec = action["spec"]
             lines.append("    {\n      const embed=new EmbedBuilder();\n")
             if spec.get("title"):
-                lines.append(f"      embed.setTitle({_json(spec['title'])});\n")
+                lines.append(f"      embed.setTitle(renderText({_json(spec['title'])},context,user));\n")
             if spec.get("description"):
-                lines.append(f"      embed.setDescription({_json(spec['description'])});\n")
+                lines.append(f"      embed.setDescription(renderText({_json(spec['description'])},context,user));\n")
             if "color" in spec:
                 lines.append(f"      embed.setColor({spec['color']});\n")
             if spec.get("footer"):
-                lines.append(f"      embed.setFooter({{text:{_json(spec['footer'])}}});\n")
+                footer_icon = (
+                    f",iconURL:renderText({_json(spec['footer_icon'])},context,user)"
+                    if spec.get("footer_icon") else ""
+                )
+                lines.append(
+                    f"      embed.setFooter({{text:renderText({_json(spec['footer'])},context,user){footer_icon}}});\n"
+                )
             if spec.get("author"):
-                lines.append(f"      embed.setAuthor({{name:{_json(spec['author'])}}});\n")
+                author_icon = (
+                    f",iconURL:renderText({_json(spec['author_icon'])},context,user)"
+                    if spec.get("author_icon") else ""
+                )
+                lines.append(
+                    f"      embed.setAuthor({{name:renderText({_json(spec['author'])},context,user){author_icon}}});\n"
+                )
             if spec.get("url"):
-                lines.append(f"      embed.setURL({_json(spec['url'])});\n")
+                lines.append(f"      embed.setURL(renderText({_json(spec['url'])},context,user));\n")
             if spec["fields"]:
-                lines.append(f"      embed.addFields(...{_json(spec['fields'])});\n")
+                fields = []
+                for field in spec["fields"]:
+                    fields.append(
+                        "{"
+                        f"name:renderText({_json(field['name'])},context,user),"
+                        f"value:renderText({_json(field['value'])},context,user),"
+                        f"inline:{str(field['inline']).lower()}"
+                        "}"
+                    )
+                lines.append(f"      embed.addFields(...[{','.join(fields)}]);\n")
+            if spec.get("timestamp"):
+                lines.append("      embed.setTimestamp();\n")
             images = [spec[key] for key in ("image", "thumbnail") if key in spec]
             files = list(dict.fromkeys(images))
             for key in ("image", "thumbnail"):
