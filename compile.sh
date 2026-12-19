@@ -69,6 +69,7 @@ case "$selected_source" in
     printf '\nChoose a Java output type:\n'
     printf '  1) Java source (.java)\n'
     printf '  2) Runnable Java archive (.jar)\n'
+    printf '  3) Minecraft plugin archive (.jar)\n'
     target=
     while [ -z "$target" ]; do
       printf 'Target number: '
@@ -79,9 +80,21 @@ case "$selected_source" in
       case "$target_choice" in
         1) target=java ;;
         2) target=jar ;;
-        *) printf 'Choose 1 or 2.\n' ;;
+        3) target=minecraft ;;
+        *) printf 'Choose 1, 2, or 3.\n' ;;
       esac
     done
+    if [ "$target" = minecraft ]; then
+      printf 'Path to a Bukkit-compatible API JAR or classes directory: '
+      if ! IFS= read -r minecraft_api; then
+        printf '\nNo API path received.\n' >&2
+        exit 1
+      fi
+      if [ -z "$minecraft_api" ]; then
+        printf 'A Bukkit-compatible API path is required.\n' >&2
+        exit 1
+      fi
+    fi
     ;;
   *)
 printf '\nChoose an output type:\n'
@@ -114,7 +127,11 @@ if ! IFS= read -r output_path; then
   exit 1
 fi
 
+set -- "$selected_source" --target "$target"
 if [ -n "$output_path" ]; then
-  PYTHONPATH="$SCRIPT_DIR" exec python3 -m scratchcode "$selected_source" --target "$target" -o "$output_path"
+  set -- "$@" -o "$output_path"
 fi
-PYTHONPATH="$SCRIPT_DIR" exec python3 -m scratchcode "$selected_source" --target "$target"
+if [ "$target" = minecraft ]; then
+  set -- "$@" --minecraft-api "$minecraft_api"
+fi
+PYTHONPATH="$SCRIPT_DIR" exec python3 -m scratchcode "$@"

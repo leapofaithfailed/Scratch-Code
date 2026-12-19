@@ -87,6 +87,22 @@ class CheckerTests(unittest.TestCase):
             self.assertIn("not available in a browser project", result.stderr)
             self.assertFalse((Path(directory) / "build").exists())
 
+    def test_check_script_validates_minecraft_plugin_syntax_without_api_jar(self):
+        source = ROOT / "examples" / "minecraft" / "WelcomePlugin.scj"
+        for arguments in ([str(source)], ["--target", "minecraft", str(source)]):
+            result = subprocess.run(
+                [str(CHECK_SCRIPT), *arguments],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("OK   ", result.stdout)
+            self.assertIn("(minecraft)", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

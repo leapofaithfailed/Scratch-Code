@@ -3,8 +3,9 @@
 ScratchCode is a small compiler and full-stack development runtime. It can
 build Scratch 3 projects (`.sb3`), browser projects (HTML or JavaScript),
 Discord bots, JavaScript backends from `.scb` sources, and simple Java
-programs from `.scj` sources. `run-full.sh` runs an `.scb` backend alongside
-an `.scf` frontend on separate local ports.
+programs and Bukkit/Paper-compatible Minecraft plugins from `.scj` sources.
+`run-full.sh` runs an `.scb` backend alongside an `.scf` frontend on separate
+local ports.
 
 ## Compile a project
 
@@ -69,6 +70,18 @@ java -jar build/target/HelloProject.jar
 
 See the [multi-file `.scj` guide](./guide.md#multi-file-scj-projects) for the
 project layout and entry-point rules.
+
+Build a Bukkit/Paper-compatible Minecraft plugin from `.scj` with a local
+server API JAR:
+
+```sh
+./compile.sh examples/minecraft/WelcomePlugin.scj \
+  --target minecraft --minecraft-api path/to/paper-api.jar
+```
+
+The plugin JAR includes generated `plugin.yml` metadata and optional
+`config.yml`, but not the server API. See the [Minecraft plugin guide](./guide.md#minecraft-plugins-for-bukkit-and-paper)
+for supported commands, permissions, events, messages, and configuration.
 
 Check source syntax without creating build output:
 

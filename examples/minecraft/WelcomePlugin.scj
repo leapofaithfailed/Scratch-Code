@@ -1,0 +1,22 @@
+plugin WelcomePlugin {
+  version "1.0.0"
+  api_version "1.13"
+
+  config "welcome" "Welcome to the server!"
+
+  command "hello" {
+    description "Sends a greeting"
+    permission "welcome.hello"
+    permission_message "You cannot use this command."
+    usage "/hello"
+    message "{config:welcome} Hello, {player}!"
+  }
+
+  on join {
+    broadcast "{player} joined the server."
+  }
+
+  on quit {
+    broadcast "{player} left the server."
+  }
+}

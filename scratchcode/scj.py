@@ -351,6 +351,289 @@ def _emit_statements(statements, output, indentation, loop_counter):
             output.append(f"{prefix}}}")
 
 
+def parse_minecraft_scj(source):
+    plugin = {
+        "version": "1.0.0",
+        "api_version": "1.13",
+        "commands": [],
+        "events": [],
+        "config": {},
+    }
+    active_block = None
+    opened = False
+    closed = False
+    lines = source.splitlines()
+
+    def quoted(value, line):
+        try:
+            result = ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            raise CompileError(f"line {line}: expected text in quotes") from None
+        if not isinstance(result, str):
+            raise CompileError(f"line {line}: expected text in quotes")
+        return result
+
+    def parse_action(text, line):
+        match = re.fullmatch(r"(message|broadcast)\s+(.+)", text)
+        if not match:
+            return None
+        return {"kind": match.group(1), "text": quoted(match.group(2), line), "line": line}
+
+    for line_number, raw in enumerate(lines, 1):
+        text = _strip_comment(raw)
+        if not text:
+            continue
+        if text.endswith(";"):
+            text = text[:-1].rstrip()
+        if closed:
+            raise CompileError(f"line {line_number}: unexpected content after plugin block")
+        if not opened:
+            found = re.fullmatch(rf"plugin\s+({_NAME})\s*\{{", text)
+            if not found:
+                raise CompileError(f"line {line_number}: expected `plugin Name {{`")
+            name = found.group(1)
+            if name in _JAVA_KEYWORDS:
+                raise CompileError(f"line {line_number}: '{name}' is not a valid Java class name")
+            plugin["name"] = name
+            opened = True
+            continue
+
+        if text == "}":
+            if active_block is None:
+                closed = True
+            else:
+                active_block = None
+            continue
+
+        if active_block is not None:
+            action = parse_action(text, line_number)
+            if action is not None:
+                active_block["actions"].append(action)
+                continue
+            if active_block["kind"] == "command":
+                found = re.fullmatch(
+                    r"(description|permission|permission_message|usage)\s+(.+)",
+                    text,
+                )
+                if found:
+                    key, value = found.groups()
+                    if key in active_block:
+                        raise CompileError(
+                            f"line {line_number}: command property '{key}' is already set"
+                        )
+                    active_block[key] = quoted(value, line_number)
+                    continue
+            raise CompileError(f"line {line_number}: unknown Minecraft plugin statement '{text}'")
+
+        command = re.fullmatch(
+            r'command\s+("(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')\s*\{',
+            text,
+        )
+        if command:
+            name = quoted(command.group(1), line_number)
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
+                raise CompileError(
+                    f"line {line_number}: command names must use lowercase letters, numbers, '-' or '_'"
+                )
+            if any(entry["name"] == name for entry in plugin["commands"]):
+                raise CompileError(f"line {line_number}: command '{name}' is already defined")
+            active_block = {
+                "kind": "command",
+                "name": name,
+                "actions": [],
+                "line": line_number,
+            }
+            plugin["commands"].append(active_block)
+            continue
+
+        event = re.fullmatch(r"on\s+(join|quit|chat)\s*\{", text)
+        if event:
+            active_block = {
+                "kind": "event",
+                "event": event.group(1),
+                "actions": [],
+                "line": line_number,
+            }
+            plugin["events"].append(active_block)
+            continue
+
+        config = re.fullmatch(
+            r'config\s+("(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')'
+            r'\s+("(?:\\.|[^"])*"|\'(?:\\.|[^\'])*\')',
+            text,
+        )
+        if config:
+            key = quoted(config.group(1), line_number)
+            value = quoted(config.group(2), line_number)
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+                raise CompileError(
+                    f"line {line_number}: config keys may contain only letters, numbers, '-' or '_'"
+                )
+            if key in plugin["config"]:
+                raise CompileError(f"line {line_number}: config key '{key}' is already defined")
+            plugin["config"][key] = value
+            continue
+
+        metadata = re.fullmatch(r"(version|api_version)\s+(.+)", text)
+        if metadata:
+            key, value = metadata.groups()
+            plugin[key] = quoted(value, line_number)
+            continue
+
+        raise CompileError(f"line {line_number}: unknown Minecraft plugin statement '{text}'")
+
+    if not opened:
+        raise CompileError("line 1: expected `plugin Name {`")
+    if not closed:
+        raise CompileError(f"line {len(lines) or 1}: missing '}}'")
+    if not re.fullmatch(r"\d+(?:\.\d+){1,2}", plugin["api_version"]):
+        raise CompileError("plugin api_version must look like `1.20` or `1.20.4`")
+    for command in plugin["commands"]:
+        if not command["actions"]:
+            raise CompileError(
+                f"line {command['line']}: command '{command['name']}' needs a message or broadcast"
+            )
+    for event in plugin["events"]:
+        if not event["actions"]:
+            raise CompileError(
+                f"line {event['line']}: {event['event']} event needs a message or broadcast"
+            )
+    return plugin
+
+
+def is_minecraft_plugin_source(source):
+    for raw in source.splitlines():
+        text = _strip_comment(raw)
+        if text:
+            return re.match(r"plugin\b", text) is not None
+    return False
+
+
+def compile_minecraft_scj(source):
+    plugin = parse_minecraft_scj(source)
+    class_name = plugin["name"]
+    output = [
+        "import org.bukkit.Bukkit;",
+        "import org.bukkit.command.Command;",
+        "import org.bukkit.command.CommandSender;",
+        "import org.bukkit.command.PluginCommand;",
+        "import org.bukkit.entity.Player;",
+        "import org.bukkit.event.EventHandler;",
+        "import org.bukkit.event.Listener;",
+        "import org.bukkit.event.player.AsyncPlayerChatEvent;",
+        "import org.bukkit.event.player.PlayerJoinEvent;",
+        "import org.bukkit.event.player.PlayerQuitEvent;",
+        "import org.bukkit.plugin.java.JavaPlugin;",
+        "",
+        f"public final class {class_name} extends JavaPlugin implements Listener {{",
+        "    @Override",
+        "    public void onEnable() {",
+    ]
+    for key, value in plugin["config"].items():
+        output.append(
+            f"        getConfig().addDefault({_java_string(key)}, {_java_string(value)});"
+        )
+    if plugin["config"]:
+        output.extend(("        getConfig().options().copyDefaults(true);", "        saveConfig();"))
+    if plugin["events"]:
+        output.append("        getServer().getPluginManager().registerEvents(this, this);")
+    for index, command in enumerate(plugin["commands"]):
+        command_name = _java_string(command["name"])
+        output.extend((
+            f"        PluginCommand command{index} = getCommand({command_name});",
+            f"        if (command{index} == null) {{",
+            f'            throw new IllegalStateException("Command {command["name"]} is missing from plugin.yml");',
+            "        }",
+            f"        command{index}.setExecutor(this::handleCommand{index});",
+        ))
+    output.extend(("    }", ""))
+
+    for index, command in enumerate(plugin["commands"]):
+        output.extend((
+            f"    private boolean handleCommand{index}(CommandSender sender, Command command, String label, String[] args) {{",
+            '        String playerName = sender instanceof Player ? ((Player) sender).getName() : "Console";',
+        ))
+        _emit_minecraft_actions(command["actions"], output, "sender", "playerName", 2)
+        output.extend(("        return true;", "    }", ""))
+
+    event_types = {
+        "join": ("PlayerJoinEvent", "onScjJoin"),
+        "quit": ("PlayerQuitEvent", "onScjQuit"),
+        "chat": ("AsyncPlayerChatEvent", "onScjChat"),
+    }
+    for index, event in enumerate(plugin["events"]):
+        event_type, method_name = event_types[event["event"]]
+        output.extend((
+            "    @EventHandler",
+            f"    public void {method_name}{index}({event_type} event) {{",
+            "        Player player = event.getPlayer();",
+            "        String playerName = player.getName();",
+        ))
+        if event["event"] == "chat":
+            output.append("        Bukkit.getScheduler().runTask(this, () -> {")
+            _emit_minecraft_actions(event["actions"], output, "player", "playerName", 3)
+            output.append("        });")
+        else:
+            _emit_minecraft_actions(event["actions"], output, "player", "playerName", 2)
+        output.extend(("    }", ""))
+
+    output.extend((
+        "    private String render(String text, String playerName) {",
+        '        String rendered = text.replace("{player}", playerName);',
+    ))
+    for key, value in plugin["config"].items():
+        output.append(
+            f"        rendered = rendered.replace({_java_string('{config:' + key + '}')}, "
+            f"getConfig().getString({_java_string(key)}, {_java_string(value)}));"
+        )
+    output.extend(("        return rendered;", "    }", "}"))
+    java_source = "\n".join(output) + "\n"
+
+    descriptor = [
+        f"name: {json.dumps(class_name, ensure_ascii=True)}",
+        f"version: {json.dumps(plugin['version'], ensure_ascii=True)}",
+        f"main: {class_name}",
+        f"api-version: {json.dumps(plugin['api_version'], ensure_ascii=True)}",
+    ]
+    if plugin["commands"]:
+        descriptor.append("commands:")
+        for command in plugin["commands"]:
+            descriptor.append(f"  {command['name']}:")
+            descriptor.append(
+                f"    description: {json.dumps(command.get('description', 'ScratchCode command'), ensure_ascii=True)}"
+            )
+            descriptor.append(
+                f"    usage: {json.dumps(command.get('usage', '/' + command['name']), ensure_ascii=True)}"
+            )
+            for key, yaml_key in (
+                ("permission", "permission"),
+                ("permission_message", "permission-message"),
+            ):
+                if key in command:
+                    descriptor.append(
+                        f"    {yaml_key}: {json.dumps(command[key], ensure_ascii=True)}"
+                    )
+    config_yaml = "\n".join(
+        f"{key}: {json.dumps(value, ensure_ascii=True)}"
+        for key, value in plugin["config"].items()
+    )
+    return class_name, java_source, "\n".join(descriptor) + "\n", config_yaml
+
+
+def _java_string(value):
+    return json.dumps(value, ensure_ascii=True)
+
+
+def _emit_minecraft_actions(actions, output, recipient, player_name, indentation):
+    prefix = "    " * indentation
+    for action in actions:
+        rendered = f"render({_java_string(action['text'])}, {player_name})"
+        if action["kind"] == "message":
+            output.append(f"{prefix}{recipient}.sendMessage({rendered});")
+        else:
+            output.append(f"{prefix}Bukkit.broadcastMessage({rendered});")
+
+
 def build_jar(java_source, class_name, output_path):
     build_project_jar({class_name: java_source}, class_name, output_path)
 
@@ -398,6 +681,73 @@ def build_project_jar(java_sources, main_class, output_path):
             if packaged.returncode:
                 diagnostic = packaged.stderr.strip() or packaged.stdout.strip()
                 raise CompileError(f"jar could not package the .scj program:\n{diagnostic}")
+            os.replace(staged_jar, output_path)
+        finally:
+            if os.path.exists(staged_jar):
+                os.unlink(staged_jar)
+
+
+def build_minecraft_jar(java_source, plugin_yml, config_yml, class_name, api_paths, output_path):
+    if not api_paths:
+        raise CompileError(
+            "Minecraft plugin builds need a Bukkit-compatible API JAR; "
+            "pass --minecraft-api PATH"
+        )
+    if isinstance(api_paths, (str, os.PathLike)):
+        api_paths = [api_paths]
+    normalized_api_paths = [os.fspath(path) for path in api_paths]
+    for path in normalized_api_paths:
+        if not os.path.exists(path):
+            raise CompileError(f"Minecraft API path does not exist: {path}")
+    javac = shutil.which("javac")
+    jar = shutil.which("jar")
+    if not javac or not jar:
+        raise CompileError("building Minecraft plugins requires a JDK with both javac and jar on PATH")
+
+    output_path = os.fspath(output_path)
+    with tempfile.TemporaryDirectory(prefix="scratchcode-minecraft-") as directory:
+        source_path = os.path.join(directory, f"{class_name}.java")
+        classes_directory = os.path.join(directory, "classes")
+        os.mkdir(classes_directory)
+        with open(source_path, "w", encoding="utf-8") as source_file:
+            source_file.write(java_source)
+        with open(os.path.join(classes_directory, "plugin.yml"), "w", encoding="utf-8") as descriptor:
+            descriptor.write(plugin_yml)
+        if config_yml:
+            with open(os.path.join(classes_directory, "config.yml"), "w", encoding="utf-8") as config:
+                config.write(config_yml + "\n")
+
+        compiled = subprocess.run(
+            [
+                javac, "-encoding", "UTF-8", "-classpath",
+                os.pathsep.join(normalized_api_paths), "-d", classes_directory, source_path,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if compiled.returncode:
+            diagnostic = compiled.stderr.strip() or compiled.stdout.strip()
+            raise CompileError(f"javac could not compile the Minecraft plugin:\n{diagnostic}")
+
+        descriptor, staged_jar = tempfile.mkstemp(
+            prefix=".scratchcode-", suffix=".jar", dir=os.path.dirname(output_path) or "."
+        )
+        os.close(descriptor)
+        os.unlink(staged_jar)
+        try:
+            packaged = subprocess.run(
+                [
+                    jar, "--create", "--file", staged_jar,
+                    "-C", classes_directory, ".",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if packaged.returncode:
+                diagnostic = packaged.stderr.strip() or packaged.stdout.strip()
+                raise CompileError(f"jar could not package the Minecraft plugin:\n{diagnostic}")
             os.replace(staged_jar, output_path)
         finally:
             if os.path.exists(staged_jar):

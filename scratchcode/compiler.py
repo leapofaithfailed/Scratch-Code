@@ -920,11 +920,11 @@ def compile_source(source, asset_base=None):
     return project, media
 
 
-def compile_file(source_path, output_path=None, target="scratch"):
+def compile_file(source_path, output_path=None, target="scratch", minecraft_api=None):
     """Compile ScratchCode source for its Scratch, web, Discord, backend, or Java targets."""
     source_path = Path(source_path)
     default_output = output_path is None
-    if target not in ("scratch", "html", "js", "discord", "backend", "java", "jar"):
+    if target not in ("scratch", "html", "js", "discord", "backend", "java", "jar", "minecraft"):
         raise CompileError(f"unknown target '{target}'")
     if source_path.is_dir():
         if target != "jar":
@@ -945,15 +945,20 @@ def compile_file(source_path, output_path=None, target="scratch"):
         return compile_scj_project(source_path, output_path)
 
     source = source_path.read_text(encoding="utf-8")
-    if source_path.suffix.lower() == ".scj" and target not in ("java", "jar"):
-        raise CompileError(".scj files support only the java and jar targets")
-    if target in ("java", "jar") and source_path.suffix.lower() != ".scj":
-        raise CompileError("the java and jar targets require a .scj source file")
+    if source_path.suffix.lower() == ".scj" and target not in ("java", "jar", "minecraft"):
+        raise CompileError(".scj files support only the java, jar, and minecraft targets")
+    if target in ("java", "jar", "minecraft") and source_path.suffix.lower() != ".scj":
+        raise CompileError("the java, jar, and minecraft targets require a .scj source file")
     asset_base = source_path.resolve().parent
-    if target in ("java", "jar"):
-        from .scj import compile_scj
+    if target in ("java", "jar", "minecraft"):
+        if target == "minecraft":
+            from .scj import compile_minecraft_scj
 
-        class_name, compiled_text = compile_scj(source)
+            class_name, compiled_text, plugin_yml, config_yml = compile_minecraft_scj(source)
+        else:
+            from .scj import compile_scj
+
+            class_name, compiled_text = compile_scj(source)
         output_extension = ".java" if target == "java" else ".jar"
         project = media = None
     elif target == "scratch":
@@ -976,7 +981,7 @@ def compile_file(source_path, output_path=None, target="scratch"):
         project = media = None
     if default_output:
         root = []
-        if target in ("java", "jar"):
+        if target in ("java", "jar", "minecraft"):
             title = class_name
         elif target == "backend":
             from .backend import parse_backend
@@ -996,8 +1001,10 @@ def compile_file(source_path, output_path=None, target="scratch"):
         _copy_build_assets(root, asset_base, assets_directory)
         output_path = target_directory / f"{basename}{output_extension}"
     output_path = Path(output_path)
-    if target in ("java", "jar") and output_path.suffix.lower() != f".{target}":
-        raise CompileError(f"the {target} target needs a .{target} output path")
+    if target == "java" and output_path.suffix.lower() != ".java":
+        raise CompileError("the java target needs a .java output path")
+    if target in ("jar", "minecraft") and output_path.suffix.lower() != ".jar":
+        raise CompileError(f"the {target} target needs a .jar output path")
     if target == "java" and output_path.stem != class_name:
         raise CompileError(
             f"Java source filename must match its class name '{class_name}'"
@@ -1012,6 +1019,12 @@ def compile_file(source_path, output_path=None, target="scratch"):
         from .scj import build_jar
 
         build_jar(compiled_text, class_name, output_path)
+    elif target == "minecraft":
+        from .scj import build_minecraft_jar
+
+        build_minecraft_jar(
+            compiled_text, plugin_yml, config_yml, class_name, minecraft_api, output_path
+        )
     else:
         output_path.write_text(compiled_text, encoding="utf-8")
     return output_path

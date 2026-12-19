@@ -5,11 +5,16 @@ import tempfile
 from pathlib import Path
 
 from .compiler import CompileError, _parse_source, compile_source
-from .scj import build_jar, compile_scj
+from .scj import (
+    build_jar,
+    compile_minecraft_scj,
+    compile_scj,
+    is_minecraft_plugin_source,
+)
 
 
 _EXCLUDED_DIRECTORIES = {".git", ".venv", "__pycache__", "build", "node_modules", "venv"}
-_SC_TARGETS = ("scratch", "html", "js", "discord", "backend", "java", "jar")
+_SC_TARGETS = ("scratch", "html", "js", "discord", "backend", "java", "jar", "minecraft")
 
 
 def _find_sources(root):
@@ -38,8 +43,14 @@ def check_source(path, target=None):
         compile_backend(source)
         return "backend"
     if suffix == ".scj":
-        if target not in (None, "java", "jar"):
-            raise CompileError(".scj files only support the java and jar targets")
+        if target is None and is_minecraft_plugin_source(source):
+            compile_minecraft_scj(source)
+            return "minecraft"
+        if target not in (None, "java", "jar", "minecraft"):
+            raise CompileError(".scj files only support the java, jar, and minecraft targets")
+        if target == "minecraft":
+            compile_minecraft_scj(source)
+            return "minecraft"
         class_name, java_source = compile_scj(source)
         if target == "jar":
             with tempfile.TemporaryDirectory(prefix="scratchcode-check-") as directory:

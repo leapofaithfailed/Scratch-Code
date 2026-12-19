@@ -108,8 +108,9 @@ python -m scratchcode examples/java/hello.scj
 java -jar build/target/HelloScratch.jar
 ```
 
-When using the Python CLI without `--target`, a `.scj` file defaults to Java
-source output.
+When using the Python CLI without `--target`, a regular class-based `.scj`
+file defaults to Java source. A file beginning with `plugin PluginName {`
+automatically selects the Minecraft target.
 
 The Java source target writes `build/target/HelloScratch.java`; the JAR target
 builds `build/target/HelloScratch.jar`. You can also use the `compile.sh` menu:
@@ -118,6 +119,58 @@ target needs a JDK (both `javac` and `jar` on `PATH`); generated Java source
 can be opened or compiled separately. Generated source uses Java's `var` for
 `let`/`var` declarations, so compiling it also requires JDK 10 or newer. When
 specifying a custom `.java` path, its filename must match the class name.
+
+#### Minecraft plugins for Bukkit and Paper
+
+The `minecraft` target uses the Bukkit API, so generated plugins work on
+Bukkit-compatible servers such as Paper and Spigot. It supports plugin
+commands, command permissions, join/quit/chat events, player messages,
+broadcasts, and string settings in `config.yml`.
+
+```text
+plugin WelcomePlugin {
+  version "1.0.0"
+  api_version "1.13"
+
+  config "welcome" "Welcome to the server!"
+
+  command "hello" {
+    description "Sends a greeting"
+    permission "welcome.hello"
+    permission_message "You cannot use this command."
+    usage "/hello"
+    message "{config:welcome} Hello, {player}!"
+  }
+
+  on join {
+    broadcast "{player} joined the server."
+  }
+}
+```
+
+Build the example plugin using a Bukkit-compatible API JAR for your server:
+
+```sh
+./compile.sh examples/minecraft/WelcomePlugin.scj \
+  --target minecraft --minecraft-api path/to/paper-api.jar
+```
+
+The result is `build/target/WelcomePlugin.jar`. Copy it into the server's
+`plugins/` directory and restart the server. You can provide multiple API JARs
+or classes directories by repeating `--minecraft-api` when the API needs
+additional compile-time dependencies. The server API is used only to compile
+the plugin and is not bundled into the output JAR. Use a Java JDK compatible
+with your server version, plus `javac` and `jar` on `PATH`.
+
+`plugin Name {` uses the name as the Java main class and plugin name.
+`api_version` sets Bukkit's `api-version` metadata. Supported events are `join`,
+`quit`, and `chat`. Inside a command or event, `message "..."` sends to the
+command sender or event player, and `broadcast "..."` sends to everyone.
+`{player}` expands to the player's name (`Console` for a console command), and
+`{config:key}` reads a string from the generated `config.yml`. Config entries
+use `config "key" "default value"`; keys may contain letters, numbers, `_`, or
+`-`. The syntax checker can validate the plugin language without an API JAR:
+`./check.sh --target minecraft examples/minecraft/WelcomePlugin.scj`.
 
 #### Multi-file `.scj` projects
 
