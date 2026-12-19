@@ -10,24 +10,32 @@ from .compiler import CompileError, compile_file
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="scratchcode",
-        description="Compile ScratchCode projects for Scratch, browser, Discord, or backend JavaScript.",
+        description="Compile ScratchCode projects for Scratch, web, Discord, backend JavaScript, or Java.",
     )
-    parser.add_argument("source", type=Path, help="ScratchCode source file (.sc or .scb)")
+    parser.add_argument(
+        "source",
+        type=Path,
+        help="ScratchCode source file (.sc, .scb, or .scj) or an SCJ project folder",
+    )
     parser.add_argument("-o", "--output", type=Path, help="output file (extension depends on target)")
     parser.add_argument(
         "--target",
-        choices=("scratch", "html", "js", "discord", "backend"),
-        default="scratch",
-        help="compile target (default: scratch)",
+        choices=("scratch", "html", "js", "discord", "backend", "java", "jar"),
+        help="compile target (default: scratch for .sc, backend for .scb, java for .scj, jar for an SCJ project folder)",
     )
     args = parser.parse_args(argv)
+    default_targets = {".sc": "scratch", ".scb": "backend", ".scj": "java"}
+    target = args.target or (
+        "jar" if args.source.is_dir()
+        else default_targets.get(args.source.suffix.lower(), "scratch")
+    )
     try:
-        output = compile_file(args.source, args.output, target=args.target)
+        output = compile_file(args.source, args.output, target=target)
     except (CompileError, OSError) as exc:
         print(f"scratchcode: {exc}", file=sys.stderr)
         return 1
     print(f"Created {output}")
-    if args.target == "discord":
+    if target == "discord":
         answer = _ask_run_bot()
         if answer is None:
             return 0

@@ -2,8 +2,9 @@
 
 ScratchCode is a small compiler and full-stack development runtime. It can
 build Scratch 3 projects (`.sb3`), browser projects (HTML or JavaScript),
-Discord bots, and JavaScript backends from `.scb` sources. `run-full.sh` runs
-an `.scb` backend alongside an `.scf` frontend on separate local ports.
+Discord bots, JavaScript backends from `.scb` sources, and simple Java
+programs from `.scj` sources. `run-full.sh` runs an `.scb` backend alongside
+an `.scf` frontend on separate local ports.
 
 ## Compile a project
 
@@ -47,6 +48,28 @@ Choose another output with `--target`:
 ./compile.sh examples/fullstack/backend.scb --target backend -o backend.js
 ```
 
+For Java-like `.scj` programs, build Java source or an executable JAR:
+
+```sh
+./compile.sh examples/java/hello.scj --target java
+./compile.sh examples/java/hello.scj --target jar
+java -jar build/target/HelloScratch.jar
+```
+
+Building a JAR requires JDK 10 or newer with `javac` and `jar` on `PATH`.
+
+For a multi-file Java-like project, put its `.scj` files in a folder under
+`projects/` and build that folder. Each project needs `Main.scj` declaring
+`class Main`; all project classes are included in one JAR:
+
+```sh
+./compile.sh projects/HelloProject
+java -jar build/target/HelloProject.jar
+```
+
+See the [multi-file `.scj` guide](./guide.md#multi-file-scj-projects) for the
+project layout and entry-point rules.
+
 Check source syntax without creating build output:
 
 ```sh
@@ -55,10 +78,10 @@ Check source syntax without creating build output:
 ./check.sh --target html examples/hello.sc
 ```
 
-With no file arguments, `check.sh` checks `.sc` and `.scb` files under the
-current directory, skipping build and dependency folders. Scratch and Discord
-targets are inferred automatically; use `--target` to check a `.sc` file for a
-specific target.
+With no file arguments, `check.sh` checks `.sc`, `.scb`, and `.scj` files under
+the current directory, skipping build and dependency folders. Targets are
+inferred from source types; use `--target` to check a `.sc` file for a specific
+target, or `--target jar` to compile-check a `.scj` file using a JDK.
 
 ## Run a full-stack project
 

@@ -1,0 +1,5 @@
+class Extra {
+  main() {
+    println("This class is packaged in the same JAR.")
+  }
+}

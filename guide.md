@@ -1,9 +1,10 @@
 # ScratchCode Language Guide
 
 ScratchCode includes `.sc` for Scratch 3 projects, `.scb` for small HTTP
-backends, and `.scf` HTML pages for full-stack browser projects. Compile `.sc`
-to `.sb3` to import into Scratch, compile `.scb` to a Node.js server, or run an
-`.scb` and `.scf` together with `run-full.sh`.
+backends, `.scf` HTML pages for full-stack browser projects, and `.scj` for
+simple Java-like programs. Compile `.sc` to `.sb3` to import into Scratch,
+compile `.scb` to a Node.js server, run an `.scb` and `.scf` together with
+`run-full.sh`, or build `.scj` into Java source or an executable JAR.
 
 The `.sc` language intentionally implements a starter subset of Scratch. The
 backend and frontend targets are also small development tools, not general
@@ -15,6 +16,7 @@ by the compiler and runtime.
 - Python 3.10 or newer
 - This repository, with no extra Python packages to install
 - Node.js 18 or newer to run compiled `.scb` backends and full-stack projects
+- JDK 10 or newer (`javac` and `jar`) to build `.scj` JAR files
 
 You can keep your `.sc` projects in separate folders; the compiler repository
 does not have to be inside each project. See the new-workspace instructions
@@ -29,17 +31,17 @@ python -m scratchcode examples/hello.sc
 ```
 
 The compiler writes `build/target/Hello_Scratch.sb3` under the current working
-directory by default. Output names come from the `project` declaration;
-characters unsuitable for a filename are replaced with underscores.
-Referenced custom sprite files are copied to `build/assets/`. Scratch media
-remains bundled inside `.sb3` files, and browser/Discord output embeds the
-assets it needs.
+directory by default. Scratch and web output names come from the `project`
+declaration, while Java output uses the class name. Characters unsuitable for
+a filename are replaced with underscores. Referenced custom sprite files are
+copied to `build/assets/`. Scratch media remains bundled inside `.sb3` files,
+and browser/Discord output embeds the assets it needs.
 
 The build folder has this layout:
 
 ```text
 build/
-  target/   # compiled .sb3, .html, and .js files
+  target/   # compiled .sb3, .html, .js, .java, and .jar files
   assets/   # copies of referenced source sprite assets
 ```
 
@@ -61,10 +63,10 @@ On Linux or macOS, you can use the included shell wrapper instead:
 ./compile.sh
 ```
 
-With no arguments, it displays numbered menus for the available `.sc` files
-and output targets, then asks for an optional output path. Leave the path blank
-to use `build/target/`. To automate a build or skip the menus, pass the source
-and options directly:
+With no arguments, it displays numbered menus for the available `.sc`, `.scb`,
+and `.scj` files and output targets, then asks for an optional output path.
+Leave the path blank to use `build/target/`. To automate a build or skip the
+menus, pass the source and options directly:
 
 ```sh
 ./compile.sh examples/hello.sc -o my-game.sb3
@@ -73,25 +75,111 @@ and options directly:
 The wrapper can be launched from any working directory. It uses `python3`;
 the Python command works on Windows as well.
 
+### Compile a Java-like `.scj` program
+
+`.scj` is a small Java-like language with a class and `main()` entry point. It
+generates ordinary `.java` source or compiles a runnable `.jar`:
+
+```text
+class HelloScratch {
+  main() {
+    let name = "ScratchCode"
+    var score = 0
+
+    repeat (3) {
+      score = score + 1
+    }
+
+    if (score == 3 && !false) {
+      println("Hello, " + name + "! Score: " + score)
+    } else {
+      println("The example did not run as expected.")
+    }
+  }
+}
+```
+
+Compile the included example to Java source or an executable JAR:
+
+```sh
+python -m scratchcode examples/java/hello.scj
+./compile.sh examples/java/hello.scj --target java
+./compile.sh examples/java/hello.scj --target jar
+java -jar build/target/HelloScratch.jar
+```
+
+When using the Python CLI without `--target`, a `.scj` file defaults to Java
+source output.
+
+The Java source target writes `build/target/HelloScratch.java`; the JAR target
+builds `build/target/HelloScratch.jar`. You can also use the `compile.sh` menu:
+choose the `.scj` source, then choose Java source or executable JAR. The JAR
+target needs a JDK (both `javac` and `jar` on `PATH`); generated Java source
+can be opened or compiled separately. Generated source uses Java's `var` for
+`let`/`var` declarations, so compiling it also requires JDK 10 or newer. When
+specifying a custom `.java` path, its filename must match the class name.
+
+#### Multi-file `.scj` projects
+
+Put each `.scj` source file for a project directly inside its own folder under
+`projects/`. For example:
+
+```text
+projects/
+  HelloProject/
+    Main.scj
+    Extra.scj
+```
+
+Build the whole folder into one runnable JAR:
+
+```sh
+./compile.sh projects/HelloProject
+# or
+python -m scratchcode projects/HelloProject
+```
+
+Folder input defaults to the `jar` target and writes
+`build/target/HelloProject.jar`. Every `.scj` file in that folder is compiled
+together and its class is included in the same JAR. A multi-file project must
+have a `Main.scj` declaring `class Main`; that class is the JAR entry point.
+Other source files are packaged too and can be launched directly, for example
+`java -cp build/target/HelloProject.jar Extra`. A folder with just one `.scj`
+file can use any class name. You can choose a different output path with
+`-o`, such as `./compile.sh projects/HelloProject -o release/HelloProject.jar`.
+
+Supported blocks are `if`/`else`, `repeat (count)`, and `while (condition)`.
+Statements include `print(...)`, `println(...)`, `System.out.print(...)`,
+`let`/`var` declarations, typed `int`/`double`/`boolean`/`String` declarations,
+assignments, and `++`/`--`. Expressions support strings, numbers, variables,
+arithmetic, comparisons, `&&`, `||`, `!`, and `abs`, `sqrt`, `floor`, `ceil`,
+`round`, and `random(min, max)`. `random` returns an integer in the inclusive
+range. This is a deliberately small subset, not a general Java compiler; it
+does not support arbitrary Java classes, imports, methods, or libraries.
+
 ### Check source syntax
 
-Use `check.sh` to validate `.sc` and `.scb` files without writing compiled
-output:
+Use `check.sh` to validate `.sc`, `.scb`, and `.scj` files without writing
+compiled output:
 
 ```sh
 ./check.sh
 ./check.sh game.sc backend.scb
 ./check.sh --target html game.sc
+./check.sh examples/java/hello.scj
 ```
 
 With no file arguments, it checks source files under the current directory and
-skips `build`, `.git`, dependency, and Python cache folders. Scratch projects,
-Discord bots, and backends are detected automatically. Use `--target scratch`,
-`--target html`, `--target js`, or `--target discord` to check `.sc` files for a
-specific compiler target. The command reports each file's errors and returns a
-failing exit status if any source is invalid. Like `compile.sh`, it can be run
-from any working directory; provide source paths relative to that directory
-or use the compiler's full path, for example `~/Scratch-Code/check.sh game.sc`.
+skips `build`, `.git`, dependency, and Python cache folders. Targets are
+detected from the source extension and syntax. Use `--target scratch`, `html`,
+`js`, or `discord` to check a `.sc` file for a specific compiler target;
+`--target backend` checks a `.scb`, while `.scj` defaults to its Java-like
+syntax check. The command reports each file's errors and returns a failing exit
+status if any source is invalid. Like `compile.sh`, it can be run from any
+working directory; provide source paths relative to that directory or use the
+compiler's full path, for example `~/Scratch-Code/check.sh game.sc`. Use
+`--target jar` to compile-check a `.scj` file with `javac`; the temporary JAR
+is removed after checking.
 
 In the Scratch editor, choose **File → Load from your computer** and select the
 `.sb3` file. The compiler creates a basic white stage, a short sound named
@@ -302,8 +390,9 @@ choose interactively, run it without arguments and select the source file and
 target from its menus. To build your own project or select an output path
 directly, pass the source and `--target`:
 
-The interactive menu lists both `.sc` and `.scb` sources. Selecting a `.scb`
-automatically selects the backend JavaScript target.
+The interactive menu lists `.sc`, `.scb`, and `.scj` sources. Selecting a
+`.scb` automatically selects the backend JavaScript target; `.scj` prompts for
+Java source or JAR output.
 
 ```sh
 ./compile.sh examples/hello.sc --target html -o game.html
@@ -319,6 +408,8 @@ automatically selects the backend JavaScript target.
 | `js` | `.js` | Include as a script in a browser page; it injects its own canvas, CSS, and sprite images |
 | `discord` | `.js` | Run with Node.js and the `discord.js` package |
 | `backend` | `.js` | Run the generated Node.js HTTP server |
+| `java` | `.java` | Open or compile generated Java source |
+| `jar` | `.jar` | Run with `java -jar`; requires a JDK to build |
 
 The `html` and `js` targets are browser projects, not Node.js programs. Both
 embed sprite image data, so the generated output does not need the original

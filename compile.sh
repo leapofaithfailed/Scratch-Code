@@ -11,15 +11,25 @@ set --
 while IFS= read -r source_file; do
   set -- "$@" "$source_file"
 done <<EOF
-$(find "$SCRIPT_DIR" \( -type d \( -name .git -o -name node_modules -o -name __pycache__ \) -prune \) -o -type f \( -name '*.sc' -o -name '*.scb' \) -print | sort)
+$(find "$SCRIPT_DIR" \( -type d \( -name .git -o -name node_modules -o -name __pycache__ \) -prune \) -o -type f \( -name '*.sc' -o -name '*.scb' -o -name '*.scj' \) -print | sort)
 EOF
 
+if [ -d "$SCRIPT_DIR/projects" ]; then
+  while IFS= read -r project_dir; do
+    if find "$project_dir" -maxdepth 1 -type f -name '*.scj' -print -quit | grep -q .; then
+      set -- "$@" "$project_dir"
+    fi
+  done <<EOF
+$(find "$SCRIPT_DIR/projects" -mindepth 1 -maxdepth 1 -type d -print | sort)
+EOF
+fi
+
 if [ "$#" -eq 0 ]; then
-  printf 'No .sc or .scb files found under %s\n' "$SCRIPT_DIR" >&2
+  printf 'No .sc, .scb, or .scj files found under %s\n' "$SCRIPT_DIR" >&2
   exit 1
 fi
 
-printf 'Choose a .sc or .scb source file:\n'
+printf 'Choose a ScratchCode source file:\n'
 index=1
 for source_file do
   printf '  %s) %s\n' "$index" "$source_file"
@@ -46,10 +56,32 @@ while [ -z "$selected_source" ]; do
   fi
 done
 
+if [ -d "$selected_source" ]; then
+  printf '\nCompiling all .scj files in this project folder into one JAR.\n'
+  target=jar
+else
 case "$selected_source" in
   *.scb)
     printf '\nCompiling a backend source as JavaScript.\n'
     target=backend
+    ;;
+  *.scj)
+    printf '\nChoose a Java output type:\n'
+    printf '  1) Java source (.java)\n'
+    printf '  2) Runnable Java archive (.jar)\n'
+    target=
+    while [ -z "$target" ]; do
+      printf 'Target number: '
+      if ! IFS= read -r target_choice; then
+        printf '\nNo selection received.\n' >&2
+        exit 1
+      fi
+      case "$target_choice" in
+        1) target=java ;;
+        2) target=jar ;;
+        *) printf 'Choose 1 or 2.\n' ;;
+      esac
+    done
     ;;
   *)
 printf '\nChoose an output type:\n'
@@ -74,6 +106,7 @@ while [ -z "$target" ]; do
 done
     ;;
 esac
+fi
 
 printf 'Output file (leave empty for the default name): '
 if ! IFS= read -r output_path; then

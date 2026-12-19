@@ -20,6 +20,10 @@ class CheckerTests(unittest.TestCase):
                 'backend "Checked API"\nget status "/status" {\n  respond "ok"\n}\n',
                 encoding="utf-8",
             )
+            (workspace / "hello.scj").write_text(
+                'class Hello {\n  main() {\n    println("checked")\n  }\n}\n',
+                encoding="utf-8",
+            )
             build_directory = workspace / "build"
             build_directory.mkdir()
             (build_directory / "invalid.sc").write_text("not valid syntax\n", encoding="utf-8")
@@ -34,7 +38,7 @@ class CheckerTests(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("Checked 2 file(s): all passed.", result.stdout)
+            self.assertIn("Checked 3 file(s): all passed.", result.stdout)
             self.assertNotIn("invalid.sc", result.stdout)
             self.assertFalse((workspace / "build" / "target").exists())
 

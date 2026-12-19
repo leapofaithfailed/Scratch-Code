@@ -921,14 +921,42 @@ def compile_source(source, asset_base=None):
 
 
 def compile_file(source_path, output_path=None, target="scratch"):
-    """Compile ScratchCode source for Scratch, browser, Discord, or backend JS."""
+    """Compile ScratchCode source for its Scratch, web, Discord, backend, or Java targets."""
     source_path = Path(source_path)
-    source = source_path.read_text(encoding="utf-8")
     default_output = output_path is None
-    if target not in ("scratch", "html", "js", "discord", "backend"):
+    if target not in ("scratch", "html", "js", "discord", "backend", "java", "jar"):
         raise CompileError(f"unknown target '{target}'")
+    if source_path.is_dir():
+        if target != "jar":
+            raise CompileError("SCJ project folders support only the jar target")
+        if default_output:
+            basename = re.sub(
+                r"[^\w.-]+", "_", source_path.name, flags=re.UNICODE
+            ).strip("._") or "ScratchCode_Project"
+            target_directory = Path.cwd() / "build" / "target"
+            target_directory.mkdir(parents=True, exist_ok=True)
+            output_path = target_directory / f"{basename}.jar"
+        output_path = Path(output_path)
+        if output_path.suffix.lower() != ".jar":
+            raise CompileError("the jar target needs a .jar output path")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        from .scj import compile_scj_project
+
+        return compile_scj_project(source_path, output_path)
+
+    source = source_path.read_text(encoding="utf-8")
+    if source_path.suffix.lower() == ".scj" and target not in ("java", "jar"):
+        raise CompileError(".scj files support only the java and jar targets")
+    if target in ("java", "jar") and source_path.suffix.lower() != ".scj":
+        raise CompileError("the java and jar targets require a .scj source file")
     asset_base = source_path.resolve().parent
-    if target == "scratch":
+    if target in ("java", "jar"):
+        from .scj import compile_scj
+
+        class_name, compiled_text = compile_scj(source)
+        output_extension = ".java" if target == "java" else ".jar"
+        project = media = None
+    elif target == "scratch":
         project, media = compile_source(source, asset_base=asset_base)
         output_extension = ".sb3"
         compiled_text = None
@@ -948,7 +976,9 @@ def compile_file(source_path, output_path=None, target="scratch"):
         project = media = None
     if default_output:
         root = []
-        if target == "backend":
+        if target in ("java", "jar"):
+            title = class_name
+        elif target == "backend":
             from .backend import parse_backend
             title = parse_backend(source)["name"]
         else:
@@ -966,12 +996,22 @@ def compile_file(source_path, output_path=None, target="scratch"):
         _copy_build_assets(root, asset_base, assets_directory)
         output_path = target_directory / f"{basename}{output_extension}"
     output_path = Path(output_path)
+    if target in ("java", "jar") and output_path.suffix.lower() != f".{target}":
+        raise CompileError(f"the {target} target needs a .{target} output path")
+    if target == "java" and output_path.stem != class_name:
+        raise CompileError(
+            f"Java source filename must match its class name '{class_name}'"
+        )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if target == "scratch":
         with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("project.json", json.dumps(project, ensure_ascii=False, separators=(",", ":")))
             for name, content in media.items():
                 archive.writestr(name, content)
+    elif target == "jar":
+        from .scj import build_jar
+
+        build_jar(compiled_text, class_name, output_path)
     else:
         output_path.write_text(compiled_text, encoding="utf-8")
     return output_path

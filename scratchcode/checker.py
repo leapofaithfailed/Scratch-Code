@@ -1,13 +1,15 @@
 import argparse
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 from .compiler import CompileError, _parse_source, compile_source
+from .scj import build_jar, compile_scj
 
 
 _EXCLUDED_DIRECTORIES = {".git", ".venv", "__pycache__", "build", "node_modules", "venv"}
-_SC_TARGETS = ("scratch", "html", "js", "discord")
+_SC_TARGETS = ("scratch", "html", "js", "discord", "backend", "java", "jar")
 
 
 def _find_sources(root):
@@ -19,7 +21,7 @@ def _find_sources(root):
         sources.extend(
             Path(current) / name
             for name in filenames
-            if Path(name).suffix.lower() in (".sc", ".scb")
+            if Path(name).suffix.lower() in (".sc", ".scb", ".scj")
         )
     return sorted(sources)
 
@@ -29,12 +31,23 @@ def check_source(path, target=None):
     source = path.read_text(encoding="utf-8")
     suffix = path.suffix.lower()
     if suffix == ".scb":
+        if target not in (None, "backend"):
+            raise CompileError(".scb files only support the backend target")
         from .backend import compile_backend
 
         compile_backend(source)
         return "backend"
+    if suffix == ".scj":
+        if target not in (None, "java", "jar"):
+            raise CompileError(".scj files only support the java and jar targets")
+        class_name, java_source = compile_scj(source)
+        if target == "jar":
+            with tempfile.TemporaryDirectory(prefix="scratchcode-check-") as directory:
+                build_jar(java_source, class_name, Path(directory) / f"{class_name}.jar")
+            return "jar"
+        return "java"
     if suffix != ".sc":
-        raise CompileError("syntax checking supports .sc and .scb files")
+        raise CompileError("syntax checking supports .sc, .scb, and .scj files")
 
     if target is None:
         root = _parse_source(source)
@@ -57,23 +70,23 @@ def check_source(path, target=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="check.sh",
-        description="Check ScratchCode .sc and .scb source files without creating build output.",
+        description="Check ScratchCode .sc, .scb, and .scj source files without creating build output.",
     )
     parser.add_argument(
         "--target",
         choices=_SC_TARGETS,
-        help="target to check .sc files against (default: infer Scratch or Discord)",
+        help="target to check source files against (default: infer from source syntax)",
     )
     parser.add_argument(
         "sources",
         nargs="*",
         type=Path,
-        help="source files to check (default: find .sc and .scb files under the current directory)",
+        help="source files to check (default: find .sc, .scb, and .scj files under the current directory)",
     )
     args = parser.parse_args(argv)
     sources = args.sources or _find_sources(Path.cwd())
     if not sources:
-        print("check.sh: no .sc or .scb source files found", file=sys.stderr)
+        print("check.sh: no .sc, .scb, or .scj source files found", file=sys.stderr)
         return 1
 
     failures = 0

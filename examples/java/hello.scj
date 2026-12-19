@@ -1,0 +1,16 @@
+class HelloScratch {
+  main() {
+    let name = "ScratchCode"
+    var score = 0
+
+    repeat (3) {
+      score = score + 1
+    }
+
+    if (score == 3 && !false) {
+      println("Hello, " + name + "! Score: " + score)
+    } else {
+      println("The example did not run as expected.")
+    }
+  }
+}

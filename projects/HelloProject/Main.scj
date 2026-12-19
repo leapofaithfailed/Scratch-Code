@@ -1,0 +1,5 @@
+class Main {
+  main() {
+    println("Hello from the project JAR!")
+  }
+}
