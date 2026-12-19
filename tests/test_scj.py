@@ -42,6 +42,64 @@ class ScjTests(unittest.TestCase):
         self.assertIn("System.out.println(message);", java_source)
         self.assertIn("System.out.print(\"no\");", java_source)
 
+    def test_scj_functions_require_a_return_value_on_every_path(self):
+        source = (
+            "class Demo {\n"
+            "  function greet(boolean friendly) {\n"
+            '    if (friendly) {\n      return "hello"\n    }\n'
+            "  }\n"
+            "  main() {\n  }\n"
+            "}\n"
+        )
+
+        with self.assertRaisesRegex(CompileError, "must return a value on every path"):
+            compile_scj(source)
+
+    @unittest.skipUnless(
+        shutil.which("javac") and shutil.which("jar") and shutil.which("java"),
+        "A Java JDK is required for SCJ language feature test",
+    )
+    def test_scj_functions_lists_interpolation_and_math_run(self):
+        source = (
+            "class Features {\n"
+            "  function String greet(String name) {\n"
+            '    return "Hello {name}!"\n'
+            "  }\n"
+            "  function int add(int left, int right) {\n"
+            "    return left + right\n"
+            "  }\n"
+            "  main() {\n"
+            '    list messages = ["Ready"]\n'
+            '    add greet("Ada") to messages\n'
+            "    println(messages[1])\n"
+            "    println(size(messages))\n"
+            '    println(contains(messages, "Ready"))\n'
+            "    println(add(2, 3))\n"
+            '    println("literal {{braces}}")\n'
+            "    clear messages\n"
+            "    println(size(messages))\n"
+            "  }\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source_path = root / "Features.scj"
+            source_path.write_text(source, encoding="utf-8")
+            jar_path = compile_file(source_path, root / "Features.jar", target="jar")
+            result = subprocess.run(
+                ["java", "-jar", str(jar_path)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["Hello Ada!", "2", "true", "5", "literal {braces}", "0"],
+        )
+
     def test_minecraft_plugin_generates_commands_events_and_config(self):
         source_path = Path(__file__).resolve().parents[1] / "examples/minecraft/WelcomePlugin.scj"
         class_name, java_source, plugin_yml, config_yml = compile_minecraft_scj(
@@ -53,15 +111,42 @@ class ScjTests(unittest.TestCase):
         self.assertIn('getCommand("hello")', java_source)
         self.assertIn("registerEvents(this, this)", java_source)
         self.assertIn('{config:welcome}', java_source)
+        self.assertIn("private String greeting(String name)", java_source)
+        self.assertIn("for (int index = 0; index < args.length; index++)", java_source)
+        self.assertIn("runTaskLater(this", java_source)
+        self.assertIn("runTaskTimer(this", java_source)
+        self.assertIn("reloadScratchConfig();", java_source)
+        self.assertIn("world.setTime((long) (", java_source)
+        self.assertIn("PotionEffectType.getByName", java_source)
+        self.assertIn('args[0].equalsIgnoreCase("reload")', java_source)
+        self.assertIn('sender.hasPermission("welcome.staff")', java_source)
+        self.assertIn("Only players can use this command.", java_source)
         self.assertIn('permission: "welcome.hello"', plugin_yml)
         self.assertIn('permission-message: "You cannot use this command."', plugin_yml)
-        self.assertEqual(config_yml, 'welcome: "Welcome to the server!"')
+        self.assertIn('welcome: "Welcome to the server!"', config_yml)
+        self.assertIn("max-gifts: 3", config_yml)
+        self.assertIn("gift-effects: true", config_yml)
+        self.assertIn("permissions:", plugin_yml)
+        self.assertIn("welcome.staff:", plugin_yml)
 
     def test_minecraft_plugin_rejects_unsupported_events(self):
-        source = 'plugin Demo {\n  on block_break {\n  }\n}\n'
+        source = 'plugin Demo {\n  on block_damage {\n  }\n}\n'
 
         with self.assertRaisesRegex(CompileError, "unknown Minecraft plugin statement"):
             compile_minecraft_scj(source)
+
+    def test_minecraft_command_can_be_subcommand_only(self):
+        source = (
+            'plugin Demo {\n'
+            '  command "tools" {\n'
+            '    subcommand "reload" message "Reloaded."\n'
+            '  }\n'
+            '}\n'
+        )
+
+        _class_name, java_source, _plugin_yml, _config_yml = compile_minecraft_scj(source)
+
+        self.assertIn('args[0].equalsIgnoreCase("reload")', java_source)
 
     def test_minecraft_chat_event_runs_actions_on_server_thread(self):
         source = (
@@ -91,6 +176,28 @@ class ScjTests(unittest.TestCase):
                     public static BukkitScheduler getScheduler() { return new BukkitScheduler(); }
                 }
             """,
+            "org/bukkit/World.java": """
+                package org.bukkit;
+                public class World {
+                    public void setTime(long time) {}
+                    public void setStorm(boolean storm) {}
+                    public void setThundering(boolean thundering) {}
+                }
+            """,
+            "org/bukkit/Location.java": """
+                package org.bukkit;
+                public class Location {
+                    public Location(World world, double x, double y, double z) {}
+                }
+            """,
+            "org/bukkit/GameMode.java": """
+                package org.bukkit;
+                public enum GameMode { SURVIVAL, CREATIVE, ADVENTURE, SPECTATOR }
+            """,
+            "org/bukkit/Material.java": """
+                package org.bukkit;
+                public enum Material { DIAMOND }
+            """,
             "org/bukkit/Server.java": """
                 package org.bukkit;
                 import org.bukkit.plugin.PluginManager;
@@ -100,7 +207,10 @@ class ScjTests(unittest.TestCase):
             """,
             "org/bukkit/command/CommandSender.java": """
                 package org.bukkit.command;
-                public interface CommandSender { void sendMessage(String message); }
+                public interface CommandSender {
+                    void sendMessage(String message);
+                    boolean hasPermission(String permission);
+                }
             """,
             "org/bukkit/command/Command.java": """
                 package org.bukkit.command;
@@ -120,8 +230,26 @@ class ScjTests(unittest.TestCase):
             """,
             "org/bukkit/entity/Player.java": """
                 package org.bukkit.entity;
+                import org.bukkit.GameMode;
+                import org.bukkit.Location;
+                import org.bukkit.World;
                 import org.bukkit.command.CommandSender;
-                public interface Player extends CommandSender { String getName(); }
+                import org.bukkit.inventory.PlayerInventory;
+                import org.bukkit.potion.PotionEffect;
+                public interface Player extends CommandSender {
+                    String getName();
+                    World getWorld();
+                    double getMaxHealth();
+                    double getHealth();
+                    void setHealth(double health);
+                    int getFoodLevel();
+                    void setFoodLevel(int level);
+                    boolean teleport(Location location);
+                    PlayerInventory getInventory();
+                    void addPotionEffect(PotionEffect effect);
+                    void kickPlayer(String message);
+                    void setGameMode(GameMode mode);
+                }
             """,
             "org/bukkit/event/Listener.java": """
                 package org.bukkit.event;
@@ -149,6 +277,31 @@ class ScjTests(unittest.TestCase):
                 import org.bukkit.entity.Player;
                 public class AsyncPlayerChatEvent { public Player getPlayer() { return null; } }
             """,
+            "org/bukkit/event/block/BlockBreakEvent.java": """
+                package org.bukkit.event.block;
+                import org.bukkit.entity.Player;
+                public class BlockBreakEvent { public Player getPlayer() { return null; } }
+            """,
+            "org/bukkit/event/block/BlockPlaceEvent.java": """
+                package org.bukkit.event.block;
+                import org.bukkit.entity.Player;
+                public class BlockPlaceEvent { public Player getPlayer() { return null; } }
+            """,
+            "org/bukkit/event/entity/PlayerDeathEvent.java": """
+                package org.bukkit.event.entity;
+                import org.bukkit.entity.Player;
+                public class PlayerDeathEvent { public Player getEntity() { return null; } }
+            """,
+            "org/bukkit/event/player/PlayerRespawnEvent.java": """
+                package org.bukkit.event.player;
+                import org.bukkit.entity.Player;
+                public class PlayerRespawnEvent { public Player getPlayer() { return null; } }
+            """,
+            "org/bukkit/event/player/PlayerInteractEvent.java": """
+                package org.bukkit.event.player;
+                import org.bukkit.entity.Player;
+                public class PlayerInteractEvent { public Player getPlayer() { return null; } }
+            """,
             "org/bukkit/plugin/PluginManager.java": """
                 package org.bukkit.plugin;
                 import org.bukkit.event.Listener;
@@ -164,6 +317,7 @@ class ScjTests(unittest.TestCase):
                 import org.bukkit.configuration.file.FileConfiguration;
                 public class JavaPlugin {
                     public void onEnable() {}
+                    public void reloadConfig() {}
                     public FileConfiguration getConfig() { return new FileConfiguration(); }
                     public void saveConfig() {}
                     public Server getServer() { return new Server(); }
@@ -175,12 +329,40 @@ class ScjTests(unittest.TestCase):
                 import org.bukkit.plugin.java.JavaPlugin;
                 public class BukkitScheduler {
                     public void runTask(JavaPlugin plugin, Runnable task) {}
+                    public void runTaskLater(JavaPlugin plugin, Runnable task, long delay) {}
+                    public void runTaskTimer(JavaPlugin plugin, Runnable task, long delay, long period) {}
+                }
+            """,
+            "org/bukkit/inventory/ItemStack.java": """
+                package org.bukkit.inventory;
+                import org.bukkit.Material;
+                public class ItemStack {
+                    public ItemStack(Material material, int amount) {}
+                }
+            """,
+            "org/bukkit/inventory/PlayerInventory.java": """
+                package org.bukkit.inventory;
+                public class PlayerInventory {
+                    public void addItem(ItemStack... items) {}
+                }
+            """,
+            "org/bukkit/potion/PotionEffectType.java": """
+                package org.bukkit.potion;
+                public class PotionEffectType {
+                    public static PotionEffectType getByName(String name) { return new PotionEffectType(); }
+                }
+            """,
+            "org/bukkit/potion/PotionEffect.java": """
+                package org.bukkit.potion;
+                public class PotionEffect {
+                    public PotionEffect(PotionEffectType type, int duration, int amplifier) {}
                 }
             """,
             "org/bukkit/configuration/file/FileConfiguration.java": """
                 package org.bukkit.configuration.file;
                 public class FileConfiguration {
                     public void addDefault(String key, Object value) {}
+                    public Object get(String key, Object fallback) { return fallback; }
                     public FileConfigurationOptions options() { return new FileConfigurationOptions(); }
                     public String getString(String key, String fallback) { return fallback; }
                 }
@@ -319,11 +501,16 @@ class ScjTests(unittest.TestCase):
             project = Path(directory) / "projects" / "MultiFile"
             project.mkdir(parents=True)
             (project / "Main.scj").write_text(
-                'class Main {\n  main() {\n    println("project main")\n  }\n}\n',
+                'class Main {\n  main() {\n    println(Other.greet("project"))\n  }\n}\n',
                 encoding="utf-8",
             )
             (project / "Other.scj").write_text(
-                'class Other {\n  main() {\n    println("other class")\n  }\n}\n',
+                "class Other {\n"
+                "  function greet(name) {\n"
+                '    return "Hello {name}"\n'
+                "  }\n"
+                '  main() {\n    println("other class")\n  }\n'
+                "}\n",
                 encoding="utf-8",
             )
             jar_path = project.parent / "MultiFile.jar"
@@ -345,7 +532,7 @@ class ScjTests(unittest.TestCase):
             )
 
         self.assertEqual(main_result.returncode, 0, main_result.stderr)
-        self.assertEqual(main_result.stdout.strip(), "project main")
+        self.assertEqual(main_result.stdout.strip(), "Hello project")
         self.assertEqual(other_result.returncode, 0, other_result.stderr)
         self.assertEqual(other_result.stdout.strip(), "other class")
 

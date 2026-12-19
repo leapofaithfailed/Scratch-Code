@@ -114,8 +114,9 @@ automatically selects the Minecraft target.
 
 The Java source target writes `build/target/HelloScratch.java`; the JAR target
 builds `build/target/HelloScratch.jar`. You can also use the `compile.sh` menu:
-choose the `.scj` source, then choose Java source or executable JAR. The JAR
-target needs a JDK (both `javac` and `jar` on `PATH`); generated Java source
+choose the `.scj` source, then choose Java source, executable JAR, or Minecraft
+plugin JAR. The Minecraft option asks for a Bukkit-compatible API path. The JAR
+targets need a JDK (both `javac` and `jar` on `PATH`); generated Java source
 can be opened or compiled separately. Generated source uses Java's `var` for
 `let`/`var` declarations, so compiling it also requires JDK 10 or newer. When
 specifying a custom `.java` path, its filename must match the class name.
@@ -124,26 +125,42 @@ specifying a custom `.java` path, its filename must match the class name.
 
 The `minecraft` target uses the Bukkit API, so generated plugins work on
 Bukkit-compatible servers such as Paper and Spigot. It supports plugin
-commands, command permissions, join/quit/chat events, player messages,
-broadcasts, and string settings in `config.yml`.
+commands and subcommands, permission checks, player/server events, player and
+world actions, scheduled messages, and typed `config.yml` settings.
 
 ```text
 plugin WelcomePlugin {
   version "1.0.0"
   api_version "1.13"
 
+  permission "welcome.staff" default op description "Allows staff commands"
   config "welcome" "Welcome to the server!"
+  config "max-gifts" int 3
+  config "gift-effects" boolean true
+
+  function greeting(name) = "{config:welcome} Hello {name}!"
 
   command "hello" {
     description "Sends a greeting"
     permission "welcome.hello"
     permission_message "You cannot use this command."
     usage "/hello"
-    message "{config:welcome} Hello, {player}!"
+    player_only true
+    message greeting(playerName)
+  }
+
+  command "echo" {
+    usage "/echo <text>"
+    message "{arg:0} {args}"
+    subcommand "reload" message "Config reloaded." permission "welcome.staff"
   }
 
   on join {
     broadcast "{player} joined the server."
+  }
+
+  on block_break {
+    if_permission "welcome.staff" message "You broke a block, {player}."
   }
 }
 ```
@@ -164,12 +181,41 @@ with your server version, plus `javac` and `jar` on `PATH`.
 
 `plugin Name {` uses the name as the Java main class and plugin name.
 `api_version` sets Bukkit's `api-version` metadata. Supported events are `join`,
-`quit`, and `chat`. Inside a command or event, `message "..."` sends to the
-command sender or event player, and `broadcast "..."` sends to everyone.
-`{player}` expands to the player's name (`Console` for a console command), and
-`{config:key}` reads a string from the generated `config.yml`. Config entries
-use `config "key" "default value"`; keys may contain letters, numbers, `_`, or
-`-`. The syntax checker can validate the plugin language without an API JAR:
+`quit`, `chat`, `block_break`, `block_place`, `death`, `respawn`, and `interact`.
+Inside a command or event, `message "..."` sends to the command sender or event
+player, while `broadcast "..."` sends to everyone. `{player}` expands to the
+player name (`Console` for a console command), and `{config:key}` reads a config
+value. Commands can use `{arg:0}` (zero-based) or `{args}` (all arguments joined
+by spaces). Add `subcommand "reload" message "Done." permission "example.reload"`
+inside a command to handle its first argument. `player_only true` rejects
+console use; player-only actions also reject non-player command senders.
+
+Declare permissions at the plugin level with
+`permission "example.staff" default op description "Staff tools"`. Defaults
+can be `true`, `false`, or `op`. A command's `permission "example.staff"`
+property makes Bukkit enforce that permission. Use
+`if_permission "example.staff" message "Staff action"` inside a command/event
+to check a permission before sending a message or broadcast.
+
+Config entries are strings by default; declare typed values with
+`config "max-gifts" int 3`, `config "ratio" double 1.5`, or
+`config "enabled" boolean true`. Keys may contain letters, numbers, `_`, or
+`-`. `reload_config` reloads the server-side config file and reapplies defaults.
+Plugin helper functions return an expression and can be called from commands:
+`function greeting(name) = "Hello {name}!"`, then
+`message greeting(playerName)`.
+
+Player actions include `heal [amount]`, `feed [amount]`, `give DIAMOND [amount]`,
+`effect speed 10 1` (seconds, amplifier), `kick "reason"`, and
+`teleport x, y, z`. World/player controls include `set_time 1000`,
+`weather clear|rain|thunder`, and
+`gamemode survival|creative|adventure|spectator`. These use the invoking
+player's current world. `delay 5 message "..."` schedules a one-time message
+after five seconds; `every 60 broadcast "..."` repeats every minute until the
+plugin is disabled. The `chat` event is dispatched onto the server thread
+before its actions run.
+
+The syntax checker can validate plugin syntax without an API JAR:
 `./check.sh --target minecraft examples/minecraft/WelcomePlugin.scj`.
 
 #### Multi-file `.scj` projects
@@ -204,11 +250,43 @@ file can use any class name. You can choose a different output path with
 Supported blocks are `if`/`else`, `repeat (count)`, and `while (condition)`.
 Statements include `print(...)`, `println(...)`, `System.out.print(...)`,
 `let`/`var` declarations, typed `int`/`double`/`boolean`/`String` declarations,
-assignments, and `++`/`--`. Expressions support strings, numbers, variables,
-arithmetic, comparisons, `&&`, `||`, `!`, and `abs`, `sqrt`, `floor`, `ceil`,
-`round`, and `random(min, max)`. `random` returns an integer in the inclusive
-range. This is a deliberately small subset, not a general Java compiler; it
-does not support arbitrary Java classes, imports, methods, or libraries.
+assignments, and `++`/`--`.
+
+Define reusable functions inside a class. Parameters default to `String`, and
+the default return type is `String`; add Java-like types when needed:
+
+```text
+function greet(name) {
+  return "Hello {name}!"
+}
+
+function int add(int left, int right) {
+  return left + right
+}
+```
+
+Functions are static and can be called from `main()` or another compiled class,
+for example `Other.greet("Ada")` when `Other.scj` is in the same project.
+Function return values are required on every path.
+
+Lists hold values and use zero-based indexing:
+
+```text
+list names = ["Ada"]
+add "Lin" to names
+println(names[0])
+println(size(names))
+println(contains(names, "Lin"))
+clear names
+```
+
+Use `{variable}` inside a string to interpolate a variable; write `{{` and `}}`
+for literal braces. Expressions support strings, numbers, variables, arithmetic,
+comparisons, `&&`, `||`, `!`, and `abs`, `sqrt`, `floor`, `ceil`, `round`,
+`min`, `max`, `pow`, `sin`, `cos`, `tan`, `log`, `exp`, and `random(min, max)`.
+`random` returns an integer in the inclusive range. Variables follow Java block
+scope rules. This is still a deliberately small subset, not a general Java
+compiler; it does not support arbitrary imports or libraries.
 
 ### Check source syntax
 

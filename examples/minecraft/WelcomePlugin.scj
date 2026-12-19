@@ -2,14 +2,57 @@ plugin WelcomePlugin {
   version "1.0.0"
   api_version "1.13"
 
+  permission "welcome.staff" default op description "Allows staff commands"
   config "welcome" "Welcome to the server!"
+  config "max-gifts" int 3
+  config "gift-effects" boolean true
+
+  function greeting(name) = "{config:welcome} Hello {name}!"
 
   command "hello" {
     description "Sends a greeting"
     permission "welcome.hello"
     permission_message "You cannot use this command."
     usage "/hello"
-    message "{config:welcome} Hello, {player}!"
+    player_only true
+    message greeting(playerName)
+  }
+
+  command "echo" {
+    description "Repeats command arguments"
+    usage "/echo <text>"
+    message "{arg:0} {args}"
+    subcommand "reload" message "Plugin config reloaded." permission "welcome.staff"
+  }
+
+  command "gift" {
+    description "Gives a starter item"
+    permission "welcome.staff"
+    player_only true
+    give DIAMOND 1
+    effect speed 10 1
+    delay 2 message "Your gift is ready, {player}."
+  }
+
+  command "spawn" {
+    description "Moves to the demo spawn"
+    player_only true
+    teleport 0, 64, 0
+    gamemode survival
+    set_time 1000
+    weather clear
+  }
+
+  command "reloadwelcome" {
+    permission "welcome.staff"
+    reload_config
+    message "Config reloaded."
+  }
+
+  command "announce" {
+    permission "welcome.staff"
+    every 60 broadcast "Server announcement from {player}."
+    message "Repeating announcement started."
   }
 
   on join {
@@ -18,5 +61,13 @@ plugin WelcomePlugin {
 
   on quit {
     broadcast "{player} left the server."
+  }
+
+  on block_break {
+    if_permission "welcome.staff" message "You broke a block, {player}."
+  }
+
+  on death {
+    message "You died, {player}."
   }
 }
